@@ -26,6 +26,7 @@ signal clear_toast_requested
 signal spectator_mode_changed(is_spectating: bool)
 signal tension_vignette_changed(active: bool)
 signal player_hit_flash_requested
+signal local_player_eliminated(killer_name: String, is_self_shot: bool)
 signal match_ended(winner_name: String, player_won: bool, summary: Dictionary)
 signal afk_timer_updated(active: bool, seconds_left: int, is_my_turn: bool)
 signal remote_spectator_emote(player_name: String, text: String)
@@ -56,6 +57,7 @@ var _waiting_for_player_spin: bool = false
 var _waiting_for_player_pull: bool = false
 var _player_can_use_cards: bool = false
 var _selecting_target: bool = false
+var _preview_target_id: String = ""
 var _gun_tween: Tween
 var _tremor_active: bool = false
 var _tremor_base_transform: Transform3D
@@ -261,30 +263,47 @@ func _clear_optimistic_state() -> void:
 
 
 func _exit_target_select_visuals() -> void:
+	var had_preview: bool = _selecting_target or not _preview_target_id.is_empty()
 	_selecting_target = false
+	_preview_target_id = ""
 	for p in players:
 		var ch: Variant = p.get("character", null)
 		if ch != null and is_instance_valid(ch):
-			(ch as NoirCharacter).set_target_highlight(false)
+			(ch as NoirCharacter).set_target_highlight(false, false)
+	if had_preview and is_online_mode and OnlineManager.is_in_room:
+		OnlineManager.send_aim_preview(-1, "")
 	target_selection_changed.emit(false, [])
 
 
 func _get_living_opponents_for(actor_index: int) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
+	var actor_id: String = ""
+	var actor_seat: int = actor_index
+	if actor_index >= 0 and actor_index < players.size():
+		actor_id = str(players[actor_index].get("id", ""))
+		actor_seat = int(players[actor_index].get("seat_index", actor_index))
 	for i in range(players.size()):
 		if i == actor_index:
 			continue
 		var p: Dictionary = players[i]
+		var pid: String = str(p.get("id", ""))
+		var pseat: int = int(p.get("seat_index", i))
+		if pseat == actor_seat or (not actor_id.is_empty() and pid == actor_id):
+			continue
 		if bool(p.get("alive", false)):
 			out.append({
-				"id": str(p["id"]),
+				"id": pid,
+				"seat_index": pseat,
 				"index": i,
 				"name": str(p["name"]),
+				"locked": (pid == _preview_target_id and not _preview_target_id.is_empty()),
 			})
 	return out
 
 
 func _find_player_index_by_id(pid: String) -> int:
+	if pid.is_empty():
+		return -1
 	for i in range(players.size()):
 		if str(players[i].get("id", "")) == pid:
 			return i
@@ -313,7 +332,7 @@ func try_select_3d_target_at_screen_pos(screen_pos: Vector2) -> bool:
 	if not _selecting_target or not is_match_running or not table_camera:
 		return false
 	var best_pid: String = ""
-	var best_dist: float = 125.0
+	var best_dist: float = 135.0
 	for i in range(players.size()):
 		if i == local_player_index:
 			continue
@@ -333,7 +352,7 @@ func try_select_3d_target_at_screen_pos(screen_pos: Vector2) -> bool:
 			best_dist = d
 			best_pid = str(p["id"])
 	if not best_pid.is_empty():
-		request_player_shoot_target(best_pid)
+		request_player_preview_or_shoot_target(best_pid)
 		return true
 	return false
 
@@ -489,7 +508,9 @@ func _emit_snapshot() -> void:
 		var p: Dictionary = players[i]
 		roster_copy.append({
 			"id": i,
+			"player_id": str(p.get("id", "")),
 			"name": str(p["name"]),
+			"is_local": (i == local_player_index),
 			"alive": bool(p["alive"]),
 			"handcuffed": bool(p.get("handcuffed", false)),
 			"dry_fires": int(p["dry_fires"]),
@@ -746,6 +767,7 @@ func request_player_shoot_self() -> void:
 func request_player_open_target_select() -> void:
 	if not _waiting_for_player_pull or not is_match_running:
 		return
+	_preview_target_id = ""
 	var opponents: Array[Dictionary] = _get_living_opponents_for(local_player_index)
 	if opponents.is_empty():
 		return
@@ -756,9 +778,9 @@ func request_player_open_target_select() -> void:
 		var idx: int = int(op["index"])
 		var ch: Variant = players[idx].get("character", null)
 		if ch != null and is_instance_valid(ch):
-			(ch as NoirCharacter).set_target_highlight(true)
+			(ch as NoirCharacter).set_target_highlight(true, false)
 	target_selection_changed.emit(true, opponents)
-	toast_requested.emit("MASADAKİ HEDEFİ SEÇ!", "green", 1.6)
+	toast_requested.emit("HEDEF SEÇ (EKRANI KAYDIRIP ETRAFA BAKABİLİRSİN)", "green", 1.8)
 
 
 func request_player_cancel_target_select() -> void:
@@ -766,21 +788,83 @@ func request_player_cancel_target_select() -> void:
 		return
 	_exit_target_select_visuals()
 	clear_toast_requested.emit()
+	if bar_scene:
+		_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.28)
 	if table_camera:
 		table_camera.focus_player_turn()
+	_emit_player_cards()
+	player_controls_changed.emit(_waiting_for_player_spin, _waiting_for_player_pull, rule_mode == RuleMode.SPIN_EVERY_TURN)
+
+
+func request_player_preview_or_shoot_target(target_id: String) -> void:
+	if not _waiting_for_player_pull or not is_match_running:
+		return
+	var target_idx: int = _find_player_index_by_id(target_id)
+	if target_idx < 0 or target_idx == local_player_index or not bool(players[target_idx].get("alive", false)):
+		return
+	# Second tap on the already-aimed target fires immediately!
+	if _preview_target_id == target_id:
+		request_player_shoot_target(target_id)
+		return
+	# First tap locks camera & 3D revolver onto target + broadcasts live aim intimidation to room!
+	_preview_target_id = target_id
+	var target_head: Vector3 = _get_target_head_world_pos(target_idx)
+	if table_camera:
+		table_camera.focus_aim_target(target_head)
+	if bar_scene:
+		_move_revolver_to(bar_scene.get_player_aim_at_target_transform(target_head), 0.26)
+	var opponents: Array[Dictionary] = _get_living_opponents_for(local_player_index)
+	for op in opponents:
+		var idx: int = int(op["index"])
+		var ch: Variant = players[idx].get("character", null)
+		if ch != null and is_instance_valid(ch):
+			(ch as NoirCharacter).set_target_highlight(true, str(op["id"]) == _preview_target_id)
+	target_selection_changed.emit(true, opponents)
+	if is_online_mode and OnlineManager.is_in_room:
+		OnlineManager.send_aim_preview(target_idx, target_id)
+	toast_requested.emit("NİŞAN ALINDI: %s • ATEŞ ET!" % str(players[target_idx]["name"]).to_upper(), "red", 1.5)
 
 
 func request_player_shoot_target(target_id: String) -> void:
 	if not _waiting_for_player_pull or not is_match_running:
 		return
 	var target_idx: int = _find_player_index_by_id(target_id)
-	if target_idx < 0 or target_idx == local_player_index or not bool(players[target_idx].get("alive", false)):
+	var local_id: String = str(players[local_player_index].get("id", "")) if (local_player_index >= 0 and local_player_index < players.size()) else ""
+	if target_idx < 0 or target_idx == local_player_index or target_id == local_id or not bool(players[target_idx].get("alive", false)):
 		return
 	_exit_target_select_visuals()
 	if is_online_mode:
 		_send_online_player_action("pull", -1, target_id)
 		return
 	_execute_offline_player_shot(target_idx)
+
+
+func handle_remote_aim_preview(actor_id: String, target_seat: int, target_id: String) -> void:
+	if not is_online_mode or not is_match_running or _online_anim_busy:
+		return
+	if actor_id.is_empty() or actor_id == OnlineManager.player_id:
+		return
+	var actor_idx: int = _find_player_index_by_id(actor_id)
+	if actor_idx < 0 or actor_idx != current_turn_index:
+		return
+	var actor_ch: NoirCharacter = players[actor_idx].get("character", null) as NoirCharacter
+	if actor_ch == null or not is_instance_valid(actor_ch) or actor_ch.is_eliminated:
+		return
+	if target_seat < 0 or target_id.is_empty():
+		actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.28)
+		return
+	var tgt_idx: int = _find_player_index_by_id(target_id)
+	if tgt_idx < 0 and target_seat >= 0 and target_seat < players.size():
+		tgt_idx = target_seat
+	if tgt_idx < 0 or tgt_idx == actor_idx or not bool(players[tgt_idx].get("alive", false)):
+		return
+	actor_ch.set_aim_target_world(_get_target_head_world_pos(tgt_idx))
+	actor_ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TARGET, 0.28)
+	_attached_bot = actor_ch
+	if tgt_idx == local_player_index:
+		toast_requested.emit("%s SANA NİŞAN ALDI!" % str(players[actor_idx]["name"]).to_upper(), "red", 1.3)
+	else:
+		toast_requested.emit("%s -> %s'E NİŞAN ALDI" % [str(players[actor_idx]["name"]).to_upper(), str(players[tgt_idx]["name"]).to_upper()], "amber", 1.1)
 
 
 func _execute_offline_player_shot(target_idx: int) -> void:
@@ -1003,20 +1087,35 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 			remaining_chambers_in_round = maxi(1, remaining_chambers_in_round - 1)
 			rev.advance_one_chamber()
 
+		var courage_awarded: bool = false
+		if is_self and bar_cards_enabled:
+			var a_cards: Array = actor["cards"]
+			if a_cards.size() < MAX_CARDS_COUNT:
+				a_cards.append(randi() % CARD_TYPE_COUNT)
+				courage_awarded = true
+
 		_emit_snapshot()
+		if courage_awarded and actor_is_local:
+			_emit_player_cards()
 
 		if is_self:
 			if actor_is_local:
-				toast_requested.emit("BOŞ! KURTULDUN", "green", 0.90)
+				if courage_awarded:
+					toast_requested.emit("BOŞ! KURTULDUN • CESARET ÖDÜLÜ: +1 KART", "green", 1.25)
+				else:
+					toast_requested.emit("BOŞ! KURTULDUN", "green", 0.90)
 			else:
-				toast_requested.emit("BOŞ! %s KURTULDU" % str(actor["name"]).to_upper(), "green", 0.85)
+				if courage_awarded:
+					toast_requested.emit("BOŞ! %s KURTULDU (+1 KART)" % str(actor["name"]).to_upper(), "green", 1.0)
+				else:
+					toast_requested.emit("BOŞ! %s KURTULDU" % str(actor["name"]).to_upper(), "green", 0.85)
 				if int(actor["dry_fires"]) >= 2 and randf() < 0.45 and actor["character"]:
 					(actor["character"] as NoirCharacter).show_emote(BOT_SURVIVE_REACTIONS.pick_random(), 1.9)
 		else:
 			if target_is_local:
-				toast_requested.emit("BOŞ TIKLADI! UCUZ YIRTTIN!", "green", 1.0)
+				toast_requested.emit("BOŞ! UCUZ YIRTTIN!", "green", 1.0)
 			else:
-				toast_requested.emit("BOŞ! %s KURTULDU!" % str(target["name"]).to_upper(), "green", 0.95)
+				toast_requested.emit("BOŞ! %s KURTULDU" % str(target["name"]).to_upper(), "green", 0.95)
 				if target["character"]:
 					(target["character"] as NoirCharacter).show_emote(BOT_SURVIVE_REACTIONS.pick_random(), 1.8)
 
@@ -1053,8 +1152,13 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 		rev.play_live_shot()
 		if sound_manager:
 			sound_manager.play_gunshot()
+			if target_is_local:
+				sound_manager.play_death_shock()
 		if table_camera:
-			table_camera.trigger_shake(0.46, 0.085 if target_is_local else 0.055)
+			if target_is_local:
+				table_camera.play_fps_death_fall()
+			else:
+				table_camera.trigger_shake(0.46, 0.055)
 
 		target["alive"] = false
 		target["handcuffed"] = false
@@ -1073,21 +1177,30 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 				toast_requested.emit("%s, %s'İ VURDU — ELENDİ!" % [str(actor["name"]).to_upper(), str(target["name"]).to_upper()], "red", 1.65)
 			_trigger_random_bot_reaction(BOT_ELIM_REACTIONS)
 		else:
-			# Local player eliminated (either self-shot or shot by another!)
-			player_hit_flash_requested.emit()
+			# Local player eliminated: dramatic 1st-person death sequence & immediate UI lock!
+			_waiting_for_player_spin = false
+			_waiting_for_player_pull = false
+			_player_can_use_cards = false
+			_exit_target_select_visuals()
+			player_controls_changed.emit(false, false, false)
 			player_cards_updated.emit([], false)
-			spectator_mode_changed.emit(true)
+			player_hit_flash_requested.emit()
+			local_player_eliminated.emit(str(actor["name"]), is_self)
 
 		_emit_snapshot()
 
-		await get_tree().create_timer(1.25).timeout
+		await get_tree().create_timer(1.50 if target_is_local else 1.20).timeout
 		if gen != _match_gen:
 			return
 
 		if table_camera:
+			if target_is_local:
+				table_camera.reset_death_fall()
 			table_camera.focus_table_overview()
+		if target_is_local:
+			spectator_mode_changed.emit(true)
 
-		await get_tree().create_timer(0.60).timeout
+		await get_tree().create_timer(0.55).timeout
 		if gen != _match_gen:
 			return
 
@@ -1461,18 +1574,22 @@ func _deal_random_hand(cards_on: bool, count: int) -> Array[int]:
 	return out
 
 
-func host_start_online_match(room_data: Dictionary) -> bool:
+func host_start_online_match(room_data: Dictionary, settings_override: Dictionary = {}) -> bool:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
 		return false
 
 	var settings_raw: Variant = room_data.get("settings", {})
-	var settings: Dictionary = settings_raw if settings_raw is Dictionary else {}
+	var settings: Dictionary = (settings_raw as Dictionary).duplicate(true) if settings_raw is Dictionary else {}
+	for k in settings_override.keys():
+		settings[k] = settings_override[k]
+
 	var r_mode: int = int(settings.get("rule_mode", RuleMode.SPIN_EVERY_TURN))
 	var init_bullets: int = clampi(int(settings.get("initial_bullets", 1)), 1, 3)
 	var esc_table: bool = bool(settings.get("escalating_table", true))
 	var cards_on: bool = bool(settings.get("bar_cards_enabled", true))
 	var fill_bots: bool = bool(settings.get("fill_bots", true))
 	var max_seats: int = clampi(int(settings.get("max_seats", 4)), 2, 6)
+	settings["max_seats"] = max_seats
 
 	var active_humans: Array[Dictionary] = OnlineManager.get_active_players_sorted(room_data)
 	var roster: Array[Dictionary] = []
@@ -1487,6 +1604,7 @@ func host_start_online_match(room_data: Dictionary) -> bool:
 		used_coats.append(c_tone)
 		roster.append({
 			"id": str(p["id"]),
+			"seat_index": roster.size(),
 			"name": str(p["name"]),
 			"appearance": c_tone,
 			"hat": h_style,
@@ -1513,6 +1631,7 @@ func host_start_online_match(room_data: Dictionary) -> bool:
 			var b_hat: int = bot_idx % 4
 			roster.append({
 				"id": "bot_%d" % bot_idx,
+				"seat_index": roster.size(),
 				"name": b_name,
 				"appearance": b_coat,
 				"hat": b_hat,
@@ -1543,6 +1662,7 @@ func host_start_online_match(room_data: Dictionary) -> bool:
 		"initial_bullets": init_bullets,
 		"escalating_table": esc_table,
 		"bar_cards_enabled": cards_on,
+		"max_seats": max_seats,
 		"round_number": 1,
 		"turn_number": 0,
 		"current_turn_index": 0,
@@ -1565,14 +1685,17 @@ func host_start_online_match(room_data: Dictionary) -> bool:
 
 	_online_room_data["status"] = "playing"
 	_online_room_data["match_id"] = new_match_id
+	_online_room_data["settings"] = settings.duplicate(true)
 	_online_room_data["game"] = _host_game_state.duplicate(true)
 	_begin_new_online_match_local(new_match_id, true)
 
 	OnlineManager.push_room_patch({
 		"status": "playing",
 		"match_id": new_match_id,
+		"settings": settings.duplicate(true),
 		"game": _host_game_state.duplicate(true),
 		"input": null,
+		"aim_preview": null,
 		"event_seq": 1,
 		"event_queue": {
 			"e_1": {"seq": 1, "action": "match_start", "actor_id": OnlineManager.player_id, "target_id": ""}
@@ -1954,6 +2077,14 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 
 		if not is_live:
 			actor["dry_fires"] = int(actor.get("dry_fires", 0)) + 1
+			var courage_card: bool = false
+			if tgt_idx == active_idx and not auto_afk and cards_on:
+				var ac_raw: Variant = actor.get("cards", [])
+				var ac: Array = ac_raw if ac_raw is Array else []
+				if ac.size() < MAX_CARDS_COUNT:
+					ac.append(randi() % CARD_TYPE_COUNT)
+					actor["cards"] = ac
+					courage_card = true
 			roster[active_idx] = actor
 			_host_game_state["roster"] = roster
 
@@ -1995,6 +2126,7 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"loaded_before": loaded_before,
 				"fired_chamber": fired_chamber,
 				"escalated_bullet": escalated,
+				"courage_card": courage_card,
 				"survive_reaction": survive_react,
 			}
 		else:
@@ -2676,17 +2808,26 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 						bar_scene.revolver.advance_one_chamber()
 				if sound_manager:
 					sound_manager.play_dry_fire()
+				var got_courage: bool = bool(ev.get("courage_card", false))
 				_emit_snapshot()
+				if got_courage and is_local_actor:
+					_emit_player_cards()
 				if is_self_shot:
 					if is_local_actor:
-						toast_requested.emit("BOŞ! KURTULDUN", "green", 0.85)
+						if got_courage:
+							toast_requested.emit("BOŞ! KURTULDUN • CESARET ÖDÜLÜ: +1 KART", "green", 1.25)
+						else:
+							toast_requested.emit("BOŞ! KURTULDUN", "green", 0.85)
 					else:
-						toast_requested.emit("BOŞ! %s KURTULDU" % actor_name.to_upper(), "green", 0.85)
+						if got_courage:
+							toast_requested.emit("BOŞ! %s KURTULDU (+1 KART)" % actor_name.to_upper(), "green", 1.0)
+						else:
+							toast_requested.emit("BOŞ! %s KURTULDU" % actor_name.to_upper(), "green", 0.85)
 				else:
 					if is_local_target:
-						toast_requested.emit("BOŞ TIKLADI! UCUZ YIRTTIN!", "green", 0.95)
+						toast_requested.emit("BOŞ! UCUZ YIRTTIN!", "green", 0.95)
 					else:
-						toast_requested.emit("BOŞ! %s KURTULDU!" % target_name.to_upper(), "green", 0.90)
+						toast_requested.emit("BOŞ! %s KURTULDU" % target_name.to_upper(), "green", 0.90)
 				var s_react: String = str(ev.get("survive_reaction", ""))
 				if not s_react.is_empty() and target_ch and is_instance_valid(target_ch):
 					target_ch.show_emote(s_react, 1.8)
@@ -2727,8 +2868,13 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 					bar_scene.revolver.play_live_shot()
 				if sound_manager:
 					sound_manager.play_gunshot()
+					if is_local_target:
+						sound_manager.play_death_shock()
 				if table_camera:
-					table_camera.trigger_shake(0.46, 0.085 if is_local_target else 0.055)
+					if is_local_target:
+						table_camera.play_fps_death_fall()
+					else:
+						table_camera.trigger_shake(0.46, 0.055)
 
 				if actor_ch and is_instance_valid(actor_ch) and not is_self_shot:
 					actor_ch.set_arm_pose(NoirCharacter.ArmPose.REST, 0.30)
@@ -2736,9 +2882,15 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				_drop_revolver_to_table()
 
 				if is_local_target:
-					player_hit_flash_requested.emit()
+					_waiting_for_player_spin = false
+					_waiting_for_player_pull = false
+					_player_can_use_cards = false
+					_exit_target_select_visuals()
+					player_controls_changed.emit(false, false, false)
 					player_cards_updated.emit([], false)
-					spectator_mode_changed.emit(true)
+					afk_timer_updated.emit(false, 0, false)
+					player_hit_flash_requested.emit()
+					local_player_eliminated.emit(actor_name, is_self_shot)
 				else:
 					if target_ch and is_instance_valid(target_ch):
 						target_ch.play_eliminate_animation()
@@ -2754,12 +2906,16 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 							(react_ch as NoirCharacter).show_emote(r_txt, 2.2)
 
 				_emit_snapshot()
-				await get_tree().create_timer(1.15).timeout
+				await get_tree().create_timer(1.50 if is_local_target else 1.15).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
 				if table_camera:
+					if is_local_target:
+						table_camera.reset_death_fall()
 					table_camera.focus_table_overview()
+				if is_local_target:
+					spectator_mode_changed.emit(true)
 				await get_tree().create_timer(0.50).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false

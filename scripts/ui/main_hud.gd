@@ -46,6 +46,14 @@ const EMOTE_LINES: Array[String] = [
 
 var _vignette_rect: TextureRect
 var _hit_flash_rect: ColorRect
+var _death_vignette_rect: TextureRect
+var _death_dim_rect: ColorRect
+var _death_stamp_panel: PanelContainer
+var _death_stamp_title: Label
+var _death_stamp_sub: Label
+var _death_tween: Tween
+var _card_icons: Dictionary = {}
+var _last_cards_cache: Array = []
 var _vignette_tween: Tween
 var _flash_tween: Tween
 
@@ -291,10 +299,153 @@ func _build_screen_fx() -> void:
 
 	_hit_flash_rect = ColorRect.new()
 	_hit_flash_rect.name = "CrimsonHitFlash"
-	_hit_flash_rect.color = Color(0.84, 0.06, 0.04, 0.0)
+	_hit_flash_rect.color = Color(0.88, 0.05, 0.04, 0.0)
 	_hit_flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_hit_flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hit_flash_rect)
+
+	# Blood-crimson edge vignette & subtle dim layer for 1st-person death sequence
+	var blood_tex := GradientTexture2D.new()
+	blood_tex.width = 256
+	blood_tex.height = 256
+	blood_tex.fill = GradientTexture2D.FILL_RADIAL
+	blood_tex.fill_from = Vector2(0.5, 0.5)
+	blood_tex.fill_to = Vector2(0.5, 0.0)
+	var bgrad := Gradient.new()
+	bgrad.offsets = PackedFloat32Array([0.0, 0.42, 1.0])
+	bgrad.colors = PackedColorArray([
+		Color(0.20, 0.0, 0.0, 0.0),
+		Color(0.42, 0.02, 0.02, 0.36),
+		Color(0.32, 0.01, 0.01, 0.92),
+	])
+	blood_tex.gradient = bgrad
+
+	_death_vignette_rect = TextureRect.new()
+	_death_vignette_rect.name = "DeathCrimsonVignette"
+	_death_vignette_rect.texture = blood_tex
+	_death_vignette_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_death_vignette_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_death_vignette_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_death_vignette_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_vignette_rect.modulate.a = 0.0
+	add_child(_death_vignette_rect)
+
+	_death_dim_rect = ColorRect.new()
+	_death_dim_rect.name = "DeathDimOverlay"
+	_death_dim_rect.color = Color(0.05, 0.04, 0.04, 0.0)
+	_death_dim_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_death_dim_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_death_dim_rect)
+
+	var stamp_center := CenterContainer.new()
+	stamp_center.name = "DeathStampCenter"
+	stamp_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	stamp_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(stamp_center)
+
+	_death_stamp_panel = PanelContainer.new()
+	_death_stamp_panel.add_theme_stylebox_override("panel", _make_style(Color(0.14, 0.02, 0.02, 0.90), Color(0.96, 0.24, 0.20, 0.95), 14, 34, 18, 2, true))
+	_death_stamp_panel.visible = false
+	_death_stamp_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stamp_center.add_child(_death_stamp_panel)
+
+	var stamp_vb := VBoxContainer.new()
+	stamp_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	stamp_vb.add_theme_constant_override("separation", 6)
+	stamp_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_stamp_panel.add_child(stamp_vb)
+
+	_death_stamp_title = Label.new()
+	_death_stamp_title.text = "ELENDİN"
+	_death_stamp_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_stamp_title.add_theme_font_size_override("font_size", 40)
+	_death_stamp_title.add_theme_color_override("font_color", Color(1.0, 0.30, 0.24))
+	stamp_vb.add_child(_death_stamp_title)
+
+	_death_stamp_sub = Label.new()
+	_death_stamp_sub.text = ""
+	_death_stamp_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_stamp_sub.add_theme_font_size_override("font_size", 15)
+	_death_stamp_sub.add_theme_color_override("font_color", Color(0.96, 0.84, 0.78))
+	stamp_vb.add_child(_death_stamp_sub)
+
+	_build_card_icons()
+
+
+func _build_card_icons() -> void:
+	_card_icons[MatchController.CardType.HANDCUFFS] = _make_card_icon_handcuffs()
+	_card_icons[MatchController.CardType.WHISKEY] = _make_card_icon_whiskey()
+	_card_icons[MatchController.CardType.MAGNIFIER] = _make_card_icon_magnifier()
+	_card_icons[MatchController.CardType.BEER] = _make_card_icon_beer()
+
+
+func _draw_circle_outline(img: Image, cx: int, cy: int, r: float, thick: float, col: Color) -> void:
+	for y in range(img.get_height()):
+		for x in range(img.get_width()):
+			var d: float = Vector2(x - cx, y - cy).length()
+			if absf(d - r) <= thick:
+				img.set_pixel(x, y, col)
+
+
+func _draw_rect_fill(img: Image, x0: int, y0: int, x1: int, y1: int, col: Color) -> void:
+	for y in range(maxi(0, y0), mini(img.get_height(), y1)):
+		for x in range(maxi(0, x0), mini(img.get_width(), x1)):
+			img.set_pixel(x, y, col)
+
+
+func _make_card_icon_handcuffs() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var steel := Color(0.76, 0.90, 1.0, 1.0)
+	_draw_circle_outline(img, 8, 16, 5.2, 1.5, steel)
+	_draw_circle_outline(img, 20, 16, 5.2, 1.5, steel)
+	_draw_rect_fill(img, 12, 10, 16, 13, Color(0.92, 0.96, 1.0, 1.0))
+	_draw_rect_fill(img, 10, 12, 12, 14, steel)
+	_draw_rect_fill(img, 16, 12, 18, 14, steel)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_card_icon_whiskey() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var glass := Color(0.86, 0.92, 0.98, 0.92)
+	var amber := Color(0.96, 0.56, 0.14, 1.0)
+	var ice := Color(0.94, 0.96, 1.0, 0.85)
+	_draw_rect_fill(img, 7, 7, 21, 23, glass)
+	_draw_rect_fill(img, 9, 9, 19, 21, Color(0.14, 0.08, 0.05, 0.9))
+	_draw_rect_fill(img, 9, 13, 19, 21, amber)
+	_draw_rect_fill(img, 11, 14, 15, 18, ice)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_card_icon_magnifier() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var rim := Color(0.54, 0.98, 0.66, 1.0)
+	var lens := Color(0.28, 0.78, 0.48, 0.55)
+	for y in range(28):
+		for x in range(28):
+			var d: float = Vector2(x - 11, y - 11).length()
+			if d < 5.5:
+				img.set_pixel(x, y, lens)
+	_draw_circle_outline(img, 11, 11, 6.2, 1.5, rim)
+	for i in range(8):
+		_draw_rect_fill(img, 15 + i, 15 + i, 18 + i, 18 + i, Color(0.94, 0.76, 0.34, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_card_icon_beer() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var gold := Color(0.98, 0.76, 0.22, 1.0)
+	var foam := Color(1.0, 0.97, 0.88, 1.0)
+	var handle := Color(0.92, 0.78, 0.42, 1.0)
+	_draw_rect_fill(img, 7, 10, 19, 23, gold)
+	_draw_rect_fill(img, 6, 6, 20, 11, foam)
+	_draw_rect_fill(img, 19, 12, 23, 14, handle)
+	_draw_rect_fill(img, 21, 12, 23, 20, handle)
+	_draw_rect_fill(img, 19, 18, 23, 20, handle)
+	return ImageTexture.create_from_image(img)
 
 
 func _build_ui() -> void:
@@ -434,15 +585,15 @@ func _build_ui() -> void:
 	turn_hbox.add_child(_odds_label)
 
 	_afk_panel = PanelContainer.new()
-	_afk_panel.add_theme_stylebox_override("panel", _make_style(Color(0.24, 0.14, 0.05, 0.90), Color(0.95, 0.70, 0.28, 0.85), 10, 12, 3))
-	_afk_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_afk_panel.add_theme_stylebox_override("panel", _make_style(Color(0.24, 0.14, 0.05, 0.90), Color(0.95, 0.70, 0.28, 0.85), 8, 9, 2))
+	_afk_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_afk_panel.visible = false
 	_afk_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	center_vbox.add_child(_afk_panel)
+	turn_hbox.add_child(_afk_panel)
 
 	_afk_label = Label.new()
 	_afk_label.text = "⏱ 15s"
-	_afk_label.add_theme_font_size_override("font_size", 13)
+	_afk_label.add_theme_font_size_override("font_size", 12)
 	_afk_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.56))
 	_afk_panel.add_child(_afk_label)
 
@@ -792,7 +943,12 @@ func _build_lobby_bottom_dock() -> void:
 
 	_lobby_seats_btn = Button.new()
 	_lobby_seats_btn.pressed.connect(func() -> void:
-		_lobby_max_seats = 2 if _lobby_max_seats >= 6 else (_lobby_max_seats + 1)
+		if _lobby_max_seats <= 2:
+			_lobby_max_seats = 4
+		elif _lobby_max_seats <= 4:
+			_lobby_max_seats = 6
+		else:
+			_lobby_max_seats = 2
 		_refresh_lobby_controls()
 		_emit_lobby_settings()
 	)
@@ -980,17 +1136,24 @@ func _build_main_menu() -> void:
 	)
 	hat_row.add_child(_menu_glasses_btn)
 
-	# Row B: Coat Tone Swatches
+	# Row B: Coat Tone Swatches (3x2 GridContainer so buttons NEVER overflow the menu panel!)
 	var coat_row := HBoxContainer.new()
 	coat_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	coat_row.add_theme_constant_override("separation", 5)
+	coat_row.add_theme_constant_override("separation", 8)
 	cust_vbox.add_child(coat_row)
 
 	var coat_lbl := Label.new()
 	coat_lbl.text = "CEKET:"
+	coat_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	coat_lbl.add_theme_font_size_override("font_size", 11)
 	coat_lbl.add_theme_color_override("font_color", Color(0.88, 0.76, 0.54))
 	coat_row.add_child(coat_lbl)
+
+	var coat_grid := GridContainer.new()
+	coat_grid.columns = 3
+	coat_grid.add_theme_constant_override("h_separation", 6)
+	coat_grid.add_theme_constant_override("v_separation", 5)
+	coat_row.add_child(coat_grid)
 
 	_menu_coat_btns.clear()
 	for idx in range(NoirCharacter.COAT_TONES.size()):
@@ -1003,7 +1166,7 @@ func _build_main_menu() -> void:
 			_refresh_customization_ui()
 			_emit_custom_profile()
 		)
-		coat_row.add_child(cb)
+		coat_grid.add_child(cb)
 		_menu_coat_btns.append(cb)
 
 	_refresh_customization_ui()
@@ -1019,9 +1182,13 @@ func _build_main_menu() -> void:
 	_style_button(_menu_create_btn, Color(0.56, 0.28, 0.08, 0.96), Color(0.98, 0.76, 0.36, 0.95), 15, Vector2(246, 46), true)
 	_menu_create_btn.pressed.connect(func() -> void:
 		_emit_custom_profile()
-		_menu_status_label.text = "Oda oluşturuluyor..."
-		_menu_status_label.add_theme_color_override("font_color", Color(0.98, 0.82, 0.44))
-		_menu_status_label.visible = true
+		if OnlineManager.has_database_url():
+			_menu_status_label.text = "Oda oluşturuluyor..."
+			_menu_status_label.add_theme_color_override("font_color", Color(0.98, 0.82, 0.44))
+			_menu_status_label.visible = true
+		else:
+			_menu_status_label.text = ""
+			_menu_status_label.visible = false
 		create_room_requested.emit(_collect_lobby_settings())
 	)
 	online_hbox.add_child(_menu_create_btn)
@@ -1488,9 +1655,9 @@ func _refresh_customization_ui() -> void:
 		bg.a = 0.95
 		var bd: Color = Color(1.0, 0.84, 0.38, 1.0) if sel else accent.lightened(0.12)
 		var btn: Button = _menu_coat_btns[i]
-		_style_button(btn, bg, bd, 11, Vector2(72, 32))
+		_style_button(btn, bg, bd, 11, Vector2(104, 28))
 		if sel:
-			var sb: StyleBoxFlat = _make_style(bg, bd, 9, 8, 5, 3)
+			var sb: StyleBoxFlat = _make_style(bg, bd, 8, 6, 4, 3)
 			btn.add_theme_stylebox_override("normal", sb)
 			btn.add_theme_stylebox_override("hover", sb)
 
@@ -1498,7 +1665,7 @@ func _refresh_customization_ui() -> void:
 func _refresh_fast_sync_button() -> void:
 	if not _settings_fast_sync_btn:
 		return
-	_settings_fast_sync_btn.text = "Hızlı Senkronizasyon (Düşük Gecikme): %s" % ("AÇIK (180ms)" if _fast_sync_on else "KAPALI (400ms)")
+	_settings_fast_sync_btn.text = "SSE Canlı Akış & Hızlı Yedek: %s" % ("AÇIK (Düşük Ping)" if _fast_sync_on else "STANDART")
 	_style_button(
 		_settings_fast_sync_btn,
 		Color(0.12, 0.34, 0.20, 0.95) if _fast_sync_on else Color(0.18, 0.14, 0.12, 0.90),
@@ -1584,6 +1751,10 @@ func _collect_lobby_settings() -> Dictionary:
 		"fill_bots": _lobby_fill_bots,
 		"max_seats": _lobby_max_seats,
 	}
+
+
+func get_lobby_settings() -> Dictionary:
+	return _collect_lobby_settings()
 
 
 func _emit_lobby_settings() -> void:
@@ -1710,23 +1881,23 @@ func set_server_configured(configured: bool) -> void:
 			_menu_server_badge.add_theme_color_override("font_color", Color(0.98, 0.72, 0.34))
 
 
-func update_ping_display(ping_ms: int, synced: bool, fast_sync: bool) -> void:
+func update_ping_display(ping_ms: int, synced: bool, sse_live: bool) -> void:
 	if not _ping_panel or not _ping_label:
 		return
-	var mode_tag: String = "OPTİMİZE" if fast_sync else "STANDART"
 	var p_txt: String = ("%dms" % ping_ms) if ping_ms > 0 else "--ms"
-	if not synced or ping_ms > 380:
+	var mode_tag: String = "SSE CANLI" if sse_live else "YEDEK"
+	if not synced or ping_ms > 280:
 		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.32, 0.08, 0.08, 0.90), Color(0.96, 0.36, 0.32, 0.88), 9, 10, 4))
 		_ping_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.76))
 		_ping_label.text = "PING: %s • GECİKMELİ (%s)" % [p_txt, mode_tag]
-	elif ping_ms > 180:
+	elif ping_ms > 140 or not sse_live:
 		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.28, 0.20, 0.06, 0.90), Color(0.96, 0.78, 0.30, 0.86), 9, 10, 4))
 		_ping_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.62))
 		_ping_label.text = "PING: %s • SENKRONİZE (%s)" % [p_txt, mode_tag]
 	else:
 		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.20, 0.11, 0.90), Color(0.36, 0.94, 0.54, 0.86), 9, 10, 4))
 		_ping_label.add_theme_color_override("font_color", Color(0.70, 1.0, 0.78))
-		_ping_label.text = "PING: %s • SENKRONİZE (%s)" % [p_txt, mode_tag]
+		_ping_label.text = "PING: %s • %s" % [p_txt, mode_tag]
 
 
 func show_main_menu() -> void:
@@ -1736,7 +1907,9 @@ func show_main_menu() -> void:
 	_is_spectating = false
 	_target_select_active = false
 	_current_room_code = ""
+	clear_death_overlay()
 	_menu_backdrop.visible = true
+	_menu_status_label.text = ""
 	_menu_status_label.visible = false
 	_join_modal.visible = false
 	_settings_modal.visible = false
@@ -1752,6 +1925,7 @@ func show_offline_setup_overlay() -> void:
 	_ui_mode = UIMode.OFFLINE_SETUP
 	_is_online_end = false
 	_is_spectating = false
+	clear_death_overlay()
 	_menu_backdrop.visible = false
 	_join_modal.visible = false
 	_settings_modal.visible = false
@@ -1770,11 +1944,16 @@ func show_offline_setup_overlay() -> void:
 
 
 func show_join_modal() -> void:
+	_menu_status_label.text = ""
+	_menu_status_label.visible = false
 	_join_status_label.visible = false
 	_join_modal.visible = true
 
 
 func show_online_settings_modal(message: String = "", current_custom_url: String = "") -> void:
+	if _menu_status_label:
+		_menu_status_label.text = ""
+		_menu_status_label.visible = false
 	if _settings_url_edit:
 		var prefill: String = current_custom_url if not current_custom_url.is_empty() else OnlineManager.get_custom_database_url()
 		_settings_url_edit.text = prefill
@@ -1898,9 +2077,10 @@ func update_online_lobby(room_data: Dictionary, is_host: bool) -> void:
 		row.add_child(dot)
 
 		var n_lbl := Label.new()
-		var tag: String = " [HOST]" if bool(p.get("is_host", false)) else ""
-		n_lbl.text = "%s%s" % [str(p.get("name", "Oyuncu")), tag]
-		n_lbl.custom_minimum_size = Vector2(108, 0)
+		var me_tag: String = " (SEN)" if bool(p.get("is_local", str(p.get("id", "")) == OnlineManager.player_id)) else ""
+		var host_tag: String = " [HOST]" if bool(p.get("is_host", false)) else ""
+		n_lbl.text = "%s%s%s" % [str(p.get("name", "Oyuncu")), me_tag, host_tag]
+		n_lbl.custom_minimum_size = Vector2(138, 0)
 		n_lbl.add_theme_font_size_override("font_size", 12)
 		n_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.56) if bool(p.get("is_host", false)) else Color(0.92, 0.88, 0.80))
 		row.add_child(n_lbl)
@@ -1921,6 +2101,7 @@ func show_in_match_hud(is_online: bool, code: String = "") -> void:
 	_is_online_end = false
 	_is_spectating = false
 	_target_select_active = false
+	clear_death_overlay()
 	if not code.is_empty():
 		_current_room_code = code
 	_menu_backdrop.visible = false
@@ -1939,6 +2120,7 @@ func show_match_end_overlay(winner_name: String, player_won: bool, summary: Dict
 	_is_online_end = bool(summary.get("is_online", _is_online_match))
 	_is_online_end_host = bool(summary.get("is_host", false))
 	_target_select_active = false
+	clear_death_overlay()
 
 	_spectator_panel.visible = false
 	_turn_panel.visible = false
@@ -2017,9 +2199,17 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 	_round_alive_label.text = "TUR %d • %d / %d HAYATTA %s" % [round_n, alive_c, total_p, dir_arrow]
 	_odds_label.text = "MERMİ: %s" % str(snapshot.get("odds_text", "1 / 6"))
 
+	var player_alive_flag: bool = bool(snapshot.get("player_alive", true))
+	if not player_alive_flag and _ui_mode == UIMode.IN_MATCH:
+		_is_spectating = true
+		_cards_panel.visible = false
+		_action_bar.visible = false
+		_target_panel.visible = false
+
 	if _ui_mode == UIMode.IN_MATCH:
 		if _is_spectating:
 			_turn_panel.visible = false
+			_afk_panel.visible = false
 			_spectator_panel.visible = true
 			_spectator_sub_label.text = "(Sıra: %s)" % active_name
 		else:
@@ -2044,11 +2234,13 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		var is_alive: bool = bool(item["alive"])
 		var is_active: bool = bool(item["is_active"])
 		var is_cuffed: bool = bool(item.get("handcuffed", false))
+		var is_local_row: bool = bool(item.get("is_local", int(item.get("id", -1)) == local_id))
 		var dry_c: int = int(item["dry_fires"])
 
 		var name_lbl := Label.new()
-		name_lbl.text = str(item["name"])
-		name_lbl.custom_minimum_size = Vector2(78 if compact else 68, 0)
+		var base_n: String = str(item["name"])
+		name_lbl.text = ("%s (SEN)" % base_n) if (is_local_row and base_n != "Sen") else base_n
+		name_lbl.custom_minimum_size = Vector2(98 if compact else 88, 0)
 		name_lbl.add_theme_font_size_override("font_size", f_sz)
 
 		var dry_lbl := Label.new()
@@ -2086,42 +2278,47 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 
 
 func update_player_cards(cards: Array, can_use: bool) -> void:
+	_last_cards_cache = cards.duplicate()
 	for child in _cards_hbox.get_children():
 		_cards_hbox.remove_child(child)
 		child.queue_free()
 
 	# Secret cards panel is strictly private to the living local player during an active match
-	if _is_spectating or _ui_mode != UIMode.IN_MATCH or cards.is_empty():
+	# Also hidden temporarily while Target Selection bar is open so they NEVER overlap!
+	if _is_spectating or _ui_mode != UIMode.IN_MATCH or cards.is_empty() or _target_select_active:
 		_cards_panel.visible = false
 		return
 
 	_cards_panel.visible = true
 	for i in range(cards.size()):
 		var ctype: int = int(cards[i])
-		var title: String = "KELEPÇE\nKilitle"
+		var title: String = "KELEPÇE\nSıradakini kilitle"
 		var bg := Color(0.12, 0.22, 0.34, 0.92)
 		var bd := Color(0.52, 0.82, 0.98, 0.88)
 		match ctype:
 			MatchController.CardType.HANDCUFFS:
-				title = "KELEPÇE\nKilitle"
+				title = "KELEPÇE\n1 tur kilitle"
 				bg = Color(0.12, 0.22, 0.34, 0.92)
 				bd = Color(0.52, 0.82, 0.98, 0.88)
 			MatchController.CardType.WHISKEY:
-				title = "VİSKİ\nPas Geç"
+				title = "VİSKİ\nSıranı pas geç"
 				bg = Color(0.36, 0.19, 0.08, 0.92)
 				bd = Color(0.96, 0.72, 0.30, 0.88)
 			MatchController.CardType.MAGNIFIER:
-				title = "BÜYÜTEÇ\nGöz At"
+				title = "BÜYÜTEÇ\nHazneye bak"
 				bg = Color(0.12, 0.30, 0.19, 0.92)
 				bd = Color(0.46, 0.94, 0.60, 0.88)
 			MatchController.CardType.BEER:
-				title = "BİRA\nBoşalt"
+				title = "BİRA\nMermi boşalt"
 				bg = Color(0.38, 0.24, 0.08, 0.92)
 				bd = Color(0.98, 0.80, 0.36, 0.90)
 
 		var btn := Button.new()
 		btn.text = title
-		_style_button(btn, bg, bd, 12, Vector2(92, 52))
+		if _card_icons.has(ctype):
+			btn.icon = _card_icons[ctype] as Texture2D
+			btn.expand_icon = false
+		_style_button(btn, bg, bd, 11, Vector2(126, 54))
 		btn.disabled = not can_use
 		var slot_idx: int = i
 		btn.pressed.connect(func() -> void: card_used.emit(slot_idx))
@@ -2136,24 +2333,44 @@ func set_target_selection(active: bool, targets: Array) -> void:
 
 	if not _target_select_active or targets.is_empty():
 		_target_panel.visible = false
+		if not _is_spectating and _ui_mode == UIMode.IN_MATCH and not _last_cards_cache.is_empty():
+			_cards_panel.visible = true
 		return
 
 	_action_bar.visible = false
+	_cards_panel.visible = false
 	_target_panel.visible = true
 
+	var locked_tid: String = ""
+	var locked_name: String = ""
 	for t in targets:
 		var td: Dictionary = t as Dictionary
 		var tid: String = str(td.get("id", ""))
 		var tname: String = str(td.get("name", "Hedef"))
+		var is_locked: bool = bool(td.get("locked", false))
 		var tb := Button.new()
-		tb.text = "[HEDEF] %s" % tname.to_upper()
-		_style_button(tb, Color(0.10, 0.42, 0.22, 0.96), Color(0.36, 1.0, 0.58, 0.96), 14, Vector2(142, 46), true)
+		if is_locked:
+			locked_tid = tid
+			locked_name = tname
+			tb.text = "🎯 ATEŞ ET: %s" % tname.to_upper()
+			_style_button(tb, Color(0.68, 0.12, 0.12, 0.98), Color(1.0, 0.44, 0.36, 0.98), 13, Vector2(154, 46), true)
+		else:
+			tb.text = "[HEDEF] %s" % tname.to_upper()
+			_style_button(tb, Color(0.10, 0.38, 0.20, 0.96), Color(0.36, 1.0, 0.58, 0.94), 13, Vector2(134, 46), true)
 		tb.pressed.connect(func() -> void: target_selected.emit(tid))
 		_target_hbox.add_child(tb)
 
+	if not locked_tid.is_empty():
+		var fire_btn := Button.new()
+		fire_btn.text = "TETİĞİ ÇEK (%s)" % locked_name.to_upper()
+		_style_button(fire_btn, Color(0.76, 0.10, 0.10, 0.98), Color(1.0, 0.72, 0.36, 0.98), 13, Vector2(160, 46), true)
+		var captured_id: String = locked_tid
+		fire_btn.pressed.connect(func() -> void: target_selected.emit(captured_id))
+		_target_hbox.add_child(fire_btn)
+
 	var cancel_btn := Button.new()
 	cancel_btn.text = "İPTAL"
-	_style_button(cancel_btn, Color(0.30, 0.12, 0.12, 0.94), Color(0.90, 0.44, 0.38, 0.85), 13, Vector2(88, 46))
+	_style_button(cancel_btn, Color(0.30, 0.12, 0.12, 0.94), Color(0.90, 0.44, 0.38, 0.85), 13, Vector2(78, 46))
 	cancel_btn.pressed.connect(func() -> void: target_select_cancelled.emit())
 	_target_hbox.add_child(cancel_btn)
 
@@ -2177,6 +2394,7 @@ func set_spectator_mode(is_spectating: bool) -> void:
 	_is_spectating = is_spectating
 	if is_spectating:
 		_target_select_active = false
+		_last_cards_cache.clear()
 		_cards_panel.visible = false
 		for child in _cards_hbox.get_children():
 			_cards_hbox.remove_child(child)
@@ -2211,9 +2429,75 @@ func play_crimson_hit_flash() -> void:
 		return
 	if _flash_tween and _flash_tween.is_valid():
 		_flash_tween.kill()
-	_hit_flash_rect.color = Color(0.84, 0.06, 0.04, 0.65)
+	_hit_flash_rect.color = Color(0.88, 0.05, 0.04, 0.82)
 	_flash_tween = create_tween()
-	_flash_tween.tween_property(_hit_flash_rect, "color:a", 0.0, 0.55).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	_flash_tween.tween_property(_hit_flash_rect, "color:a", 0.0, 0.65).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+
+
+func play_death_sequence(killer_name: String, is_self_shot: bool) -> void:
+	# Immediately strip all active turn & card UI so nothing ever lingers on screen!
+	_is_spectating = true
+	_target_select_active = false
+	_last_cards_cache.clear()
+	_turn_panel.visible = false
+	_afk_panel.visible = false
+	_cards_panel.visible = false
+	_action_bar.visible = false
+	_target_panel.visible = false
+	_emote_popup.visible = false
+	for child in _cards_hbox.get_children():
+		_cards_hbox.remove_child(child)
+		child.queue_free()
+
+	play_crimson_hit_flash()
+	if _death_tween and _death_tween.is_valid():
+		_death_tween.kill()
+
+	if _death_stamp_title:
+		_death_stamp_title.text = "ELENDİN"
+	if _death_stamp_sub:
+		_death_stamp_sub.text = "KENDİNİ VURDUN" if is_self_shot else ("%s TARAFINDAN VURULDUN" % killer_name.to_upper())
+	if _death_stamp_panel:
+		_death_stamp_panel.visible = true
+		_death_stamp_panel.modulate.a = 0.0
+		_death_stamp_panel.scale = Vector2(1.25, 1.25)
+		_death_stamp_panel.pivot_offset = _death_stamp_panel.size * 0.5
+
+	_death_tween = create_tween()
+	_death_tween.set_parallel(true)
+	if _death_vignette_rect:
+		_death_vignette_rect.modulate.a = 0.0
+		_death_tween.tween_property(_death_vignette_rect, "modulate:a", 0.94, 0.25)
+	if _death_dim_rect:
+		_death_dim_rect.color = Color(0.05, 0.04, 0.04, 0.0)
+		_death_tween.tween_property(_death_dim_rect, "color:a", 0.42, 0.45)
+	if _death_stamp_panel:
+		_death_tween.tween_property(_death_stamp_panel, "modulate:a", 1.0, 0.22)
+		_death_tween.tween_property(_death_stamp_panel, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+	_death_tween.chain().tween_interval(1.10)
+	_death_tween.chain().set_parallel(true)
+	if _death_stamp_panel:
+		_death_tween.tween_property(_death_stamp_panel, "modulate:a", 0.0, 0.35)
+	if _death_vignette_rect:
+		_death_tween.tween_property(_death_vignette_rect, "modulate:a", 0.24, 0.45)
+	if _death_dim_rect:
+		_death_tween.tween_property(_death_dim_rect, "color:a", 0.0, 0.45)
+	_death_tween.chain().tween_callback(func() -> void:
+		if _death_stamp_panel:
+			_death_stamp_panel.visible = false
+	)
+
+
+func clear_death_overlay() -> void:
+	if _death_tween and _death_tween.is_valid():
+		_death_tween.kill()
+	if _death_vignette_rect:
+		_death_vignette_rect.modulate.a = 0.0
+	if _death_dim_rect:
+		_death_dim_rect.color.a = 0.0
+	if _death_stamp_panel:
+		_death_stamp_panel.visible = false
 
 
 func show_toast(text: String, accent: String = "amber", duration: float = 1.4) -> void:

@@ -6,6 +6,9 @@ extends Node3D
 
 var sound_manager: SoundManager
 var match_controller: MatchController
+var _tap_start_pos: Vector2 = Vector2.ZERO
+var _tap_active: bool = false
+var _tap_moved: bool = false
 
 
 func _ready() -> void:
@@ -40,6 +43,7 @@ func _ready() -> void:
 	match_controller.spectator_mode_changed.connect(main_hud.set_spectator_mode)
 	match_controller.tension_vignette_changed.connect(main_hud.set_tension_vignette)
 	match_controller.player_hit_flash_requested.connect(main_hud.play_crimson_hit_flash)
+	match_controller.local_player_eliminated.connect(main_hud.play_death_sequence)
 	match_controller.match_ended.connect(main_hud.show_match_end_overlay)
 	match_controller.afk_timer_updated.connect(main_hud.update_afk_timer)
 	match_controller.remote_spectator_emote.connect(func(pname: String, txt: String) -> void:
@@ -51,7 +55,7 @@ func _ready() -> void:
 	main_hud.spin_pressed.connect(match_controller.request_player_spin)
 	main_hud.shoot_self_pressed.connect(match_controller.request_player_shoot_self)
 	main_hud.shoot_other_pressed.connect(match_controller.request_player_open_target_select)
-	main_hud.target_selected.connect(match_controller.request_player_shoot_target)
+	main_hud.target_selected.connect(match_controller.request_player_preview_or_shoot_target)
 	main_hud.target_select_cancelled.connect(match_controller.request_player_cancel_target_select)
 	main_hud.card_used.connect(match_controller.request_player_use_card)
 	main_hud.emote_selected.connect(_on_emote_selected)
@@ -76,6 +80,7 @@ func _ready() -> void:
 	# Wire OnlineManager -> MatchController & HUD
 	OnlineManager.config_changed.connect(main_hud.set_server_configured)
 	OnlineManager.ping_updated.connect(main_hud.update_ping_display)
+	OnlineManager.aim_preview_updated.connect(match_controller.handle_remote_aim_preview)
 	OnlineManager.room_created.connect(_on_room_created)
 	OnlineManager.room_joined.connect(_on_room_joined)
 	OnlineManager.room_updated.connect(_on_room_updated)
@@ -90,14 +95,36 @@ func _ready() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not match_controller:
 		return
+	# Distinguish quick tap from Free-Look camera swipe (< 18px movement) so looking around NEVER misfires!
 	if event is InputEventScreenTouch:
 		var te := event as InputEventScreenTouch
 		if te.pressed:
-			match_controller.try_select_3d_target_at_screen_pos(te.position)
+			_tap_start_pos = te.position
+			_tap_active = true
+			_tap_moved = false
+		elif _tap_active:
+			_tap_active = false
+			if not _tap_moved and te.position.distance_to(_tap_start_pos) < 18.0:
+				match_controller.try_select_3d_target_at_screen_pos(te.position)
+	elif event is InputEventScreenDrag and _tap_active:
+		var de := event as InputEventScreenDrag
+		if de.position.distance_to(_tap_start_pos) >= 18.0:
+			_tap_moved = true
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-			match_controller.try_select_3d_target_at_screen_pos(mb.position)
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_tap_start_pos = mb.position
+				_tap_active = true
+				_tap_moved = false
+			elif _tap_active:
+				_tap_active = false
+				if not _tap_moved and mb.position.distance_to(_tap_start_pos) < 18.0:
+					match_controller.try_select_3d_target_at_screen_pos(mb.position)
+	elif event is InputEventMouseMotion and _tap_active:
+		var mm := event as InputEventMouseMotion
+		if mm.position.distance_to(_tap_start_pos) >= 18.0:
+			_tap_moved = true
 
 
 func _notification(what: int) -> void:
@@ -180,7 +207,7 @@ func _on_lobby_start_requested() -> void:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
 		return
 	main_hud.show_in_match_hud(true, OnlineManager.room_code)
-	if not match_controller.host_start_online_match(OnlineManager.current_room_data):
+	if not match_controller.host_start_online_match(OnlineManager.current_room_data, main_hud.get_lobby_settings()):
 		main_hud.show_online_lobby(OnlineManager.room_code, OnlineManager.current_room_data, true)
 
 
@@ -188,7 +215,7 @@ func _on_online_rematch_requested() -> void:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
 		return
 	main_hud.show_in_match_hud(true, OnlineManager.room_code)
-	if not match_controller.host_start_online_match(OnlineManager.current_room_data):
+	if not match_controller.host_start_online_match(OnlineManager.current_room_data, main_hud.get_lobby_settings()):
 		main_hud.show_online_lobby(OnlineManager.room_code, OnlineManager.current_room_data, true)
 
 

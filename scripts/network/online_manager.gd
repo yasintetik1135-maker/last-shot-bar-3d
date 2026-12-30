@@ -3,6 +3,7 @@ extends Node
 signal config_changed(has_url: bool)
 signal ping_updated(ping_ms: int, synced: bool, fast_sync: bool)
 signal event_received(event_data: Dictionary)
+signal aim_preview_updated(actor_id: String, target_seat: int, target_id: String)
 signal room_created(code: String, room_data: Dictionary)
 signal room_joined(code: String, room_data: Dictionary)
 signal room_updated(room_data: Dictionary)
@@ -15,10 +16,10 @@ const BUNDLED_CONFIG_PATH: String = "res://config/online_config.json"
 const USER_CONFIG_PATH: String = "user://online_config.json"
 const USER_PROFILE_PATH: String = "user://player_profile.json"
 
-const FAST_POLL_MATCH_SEC: float = 0.18
-const FAST_POLL_LOBBY_SEC: float = 0.30
-const NORMAL_POLL_MATCH_SEC: float = 0.40
-const NORMAL_POLL_LOBBY_SEC: float = 0.50
+const FALLBACK_POLL_FAST_SEC: float = 0.25
+const FALLBACK_POLL_NORMAL_SEC: float = 0.50
+const SSE_SILENCE_TIMEOUT_SEC: float = 38.0
+const SSE_RECONNECT_BASE_SEC: float = 0.65
 const HEARTBEAT_INTERVAL_SEC: float = 3.2
 const DISCONNECT_TIMEOUT_SEC: float = 20.0
 const MAX_CREATE_RETRIES: int = 5
@@ -26,6 +27,23 @@ const MAX_PUSH_RETRIES: int = 2
 const SETTINGS_LOCK_MS: int = 1800
 const HOST_STATE_LOCK_MS: int = 2500
 const MAX_EVENT_QUEUE_HISTORY: int = 8
+const KA_TIMEOUT_MS: int = 6000
+
+enum SSEState {
+	IDLE = 0,
+	CONNECTING = 1,
+	REQUESTING = 2,
+	STREAMING = 3,
+	RECONNECT_WAIT = 4,
+}
+
+enum KAState {
+	IDLE = 0,
+	CONNECTING = 1,
+	READY = 2,
+	WAIT_RESPONSE = 3,
+	READ_BODY = 4,
+}
 
 var player_id: String = ""
 var player_name: String = "Oyuncu"
@@ -42,26 +60,47 @@ var current_room_data: Dictionary = {}
 
 var last_ping_ms: int = 0
 var is_connection_synced: bool = false
+var is_sse_live: bool = false
 
 var _bundled_db_url: String = ""
 var _custom_db_url: String = ""
 
-var _poll_http: HTTPRequest
-var _hb_http: HTTPRequest
-var _push_http: HTTPRequest
+# Persistent HTTPClient for Firebase REST Server-Sent Events (SSE) room stream
+var _sse_client: HTTPClient = null
+var _sse_state: SSEState = SSEState.IDLE
+var _sse_host: String = ""
+var _sse_port: int = 443
+var _sse_path: String = ""
+var _sse_use_tls: bool = true
+var _sse_buffer: String = ""
+var _sse_event_name: String = ""
+var _sse_data_lines: Array[String] = []
+var _sse_last_rx_s: float = 0.0
+var _sse_reconnect_timer: float = 0.0
+var _sse_fail_count: int = 0
 
+# Persistent HTTPClient with Connection: keep-alive for zero-handshake PUT/PATCH/DELETE writes
+var _ka_client: HTTPClient = null
+var _ka_state: KAState = KAState.IDLE
+var _ka_host: String = ""
+var _ka_port: int = 443
+var _ka_use_tls: bool = true
+var _ka_queue: Array[Dictionary] = []
+var _ka_active_req: Dictionary = {}
+var _ka_req_start_ms: int = 0
+var _ka_resp_body: PackedByteArray = PackedByteArray()
+var _ka_resp_code: int = 0
+
+# Emergency fallback HTTPRequest nodes (used only when SSE is disconnected or for pre-room create/join)
+var _poll_http: HTTPRequest
 var _poll_timer: float = 0.0
 var _hb_timer: float = 0.0
 var _poll_in_flight: bool = false
-var _hb_in_flight: bool = false
-var _push_in_flight: bool = false
-
 var _poll_start_ms: int = 0
-var _hb_start_ms: int = 0
-var _push_start_ms: int = 0
 var _consecutive_poll_fails: int = 0
 
 var _pending_room_patch: Dictionary = {}
+var _push_in_flight: bool = false
 var _active_push_patch: Dictionary = {}
 var _push_retry_count: int = 0
 var _room_session_gen: int = 0
@@ -69,7 +108,10 @@ var _room_session_gen: int = 0
 var _my_hb: int = 1
 var _input_seq: int = 0
 var _emote_seq: int = 0
+var _aim_seq: int = 0
 var _last_seen_event_seq: int = 0
+var _last_seen_aim_seq: int = 0
+var _last_aim_send_ms: int = 0
 var _hb_tracker: Dictionary = {}
 var _local_settings_override: Dictionary = {}
 var _settings_lock_until_ms: int = 0
@@ -87,47 +129,512 @@ func _ready() -> void:
 
 func _setup_http_nodes() -> void:
 	_poll_http = HTTPRequest.new()
-	_poll_http.name = "PollHTTP"
+	_poll_http.name = "FallbackPollHTTP"
 	_poll_http.timeout = 5.0
 	_poll_http.request_completed.connect(_on_poll_completed)
 	add_child(_poll_http)
 
-	_hb_http = HTTPRequest.new()
-	_hb_http.name = "HeartbeatHTTP"
-	_hb_http.timeout = 4.5
-	_hb_http.request_completed.connect(_on_heartbeat_completed)
-	add_child(_hb_http)
 
-	_push_http = HTTPRequest.new()
-	_push_http.name = "PushHTTP"
-	_push_http.timeout = 5.0
-	_push_http.request_completed.connect(_on_push_completed)
-	add_child(_push_http)
-
-
-func _get_active_poll_interval() -> float:
-	var in_match: bool = str(current_room_data.get("status", "lobby")) == "playing"
-	if fast_sync_enabled:
-		return FAST_POLL_MATCH_SEC if in_match else FAST_POLL_LOBBY_SEC
-	return NORMAL_POLL_MATCH_SEC if in_match else NORMAL_POLL_LOBBY_SEC
+func _parse_url_parts(full_url: String) -> Dictionary:
+	var use_tls: bool = full_url.begins_with("https://")
+	var stripped: String = full_url.substr(8) if use_tls else (full_url.substr(7) if full_url.begins_with("http://") else full_url)
+	var slash_idx: int = stripped.find("/")
+	var host_port: String = stripped if slash_idx < 0 else stripped.substr(0, slash_idx)
+	var base_path: String = "" if slash_idx < 0 else stripped.substr(slash_idx)
+	while base_path.ends_with("/"):
+		base_path = base_path.substr(0, base_path.length() - 1)
+	var port: int = 443 if use_tls else 80
+	var host: String = host_port
+	var colon_idx: int = host_port.find(":")
+	if colon_idx >= 0:
+		host = host_port.substr(0, colon_idx)
+		var p_str: String = host_port.substr(colon_idx + 1)
+		if p_str.is_valid_int():
+			port = int(p_str)
+	return {
+		"host": host,
+		"port": port,
+		"base_path": base_path,
+		"use_tls": use_tls,
+	}
 
 
 func _process(delta: float) -> void:
 	if not is_in_room or room_code.is_empty() or not has_database_url():
 		return
 
-	_poll_timer += delta
-	if _poll_timer >= _get_active_poll_interval() and not _poll_in_flight:
-		_poll_timer = 0.0
-		_start_poll()
+	_step_sse_stream(delta)
+	_step_keepalive_writer()
+
+	# Only run HTTPRequest fallback poll while SSE is NOT actively streaming
+	if not is_sse_live:
+		_poll_timer += delta
+		var poll_iv: float = FALLBACK_POLL_FAST_SEC if fast_sync_enabled else FALLBACK_POLL_NORMAL_SEC
+		if _poll_timer >= poll_iv and not _poll_in_flight:
+			_poll_timer = 0.0
+			_start_fallback_poll()
 
 	_hb_timer += delta
-	if _hb_timer >= HEARTBEAT_INTERVAL_SEC and not _hb_in_flight:
+	if _hb_timer >= HEARTBEAT_INTERVAL_SEC:
 		_hb_timer = 0.0
 		_send_heartbeat()
 
 	if not _push_in_flight and not _pending_room_patch.is_empty():
 		_flush_push_queue()
+
+	# Periodically check heartbeat timeouts even if no new SSE event arrived
+	_check_disconnect_timeouts()
+
+
+# ==============================================================================
+# PERSISTENT SSE STREAM (ZERO-POLLING INSTANT PUSH OVER SINGLE TLS SOCKET)
+# ==============================================================================
+
+func _start_sse_connection(override_url: String = "") -> void:
+	_close_sse_connection()
+	if not is_in_room or room_code.is_empty() or not has_database_url():
+		return
+	var target: String = override_url if not override_url.is_empty() else ("%s/rooms/%s.json" % [get_database_url(), room_code])
+	var parts: Dictionary = _parse_url_parts(target)
+	_sse_host = str(parts["host"])
+	_sse_port = int(parts["port"])
+	_sse_use_tls = bool(parts["use_tls"])
+	_sse_path = str(parts["base_path"])
+	if _sse_path.is_empty():
+		_sse_path = "/rooms/%s.json" % room_code
+	if _sse_host.is_empty():
+		return
+
+	_sse_client = HTTPClient.new()
+	var tls: TLSOptions = TLSOptions.client() if _sse_use_tls else null
+	var err: int = _sse_client.connect_to_host(_sse_host, _sse_port, tls)
+	if err != OK:
+		_schedule_sse_reconnect()
+		return
+	_sse_state = SSEState.CONNECTING
+	_sse_buffer = ""
+	_sse_event_name = ""
+	_sse_data_lines.clear()
+	_sse_last_rx_s = Time.get_ticks_msec() * 0.001
+
+
+func _close_sse_connection() -> void:
+	if _sse_client != null:
+		_sse_client.close()
+		_sse_client = null
+	_sse_state = SSEState.IDLE
+	_sse_buffer = ""
+	_sse_event_name = ""
+	_sse_data_lines.clear()
+	if is_sse_live:
+		is_sse_live = false
+		if is_in_room:
+			ping_updated.emit(last_ping_ms, is_connection_synced, false)
+
+
+func _schedule_sse_reconnect() -> void:
+	_close_sse_connection()
+	_sse_fail_count += 1
+	_sse_state = SSEState.RECONNECT_WAIT
+	_sse_reconnect_timer = minf(SSE_RECONNECT_BASE_SEC * float(_sse_fail_count), 3.0)
+
+
+func _step_sse_stream(delta: float) -> void:
+	if _sse_state == SSEState.IDLE:
+		_start_sse_connection()
+		return
+	if _sse_state == SSEState.RECONNECT_WAIT:
+		_sse_reconnect_timer -= delta
+		if _sse_reconnect_timer <= 0.0:
+			_start_sse_connection()
+		return
+	if _sse_client == null:
+		_schedule_sse_reconnect()
+		return
+
+	var poll_err: int = _sse_client.poll()
+	if poll_err != OK:
+		_schedule_sse_reconnect()
+		return
+
+	var st: int = _sse_client.get_status()
+	var now_s: float = Time.get_ticks_msec() * 0.001
+
+	match _sse_state:
+		SSEState.CONNECTING:
+			if st == HTTPClient.STATUS_CONNECTED:
+				var headers := PackedStringArray([
+					"Accept: text/event-stream",
+					"Cache-Control: no-cache",
+					"Connection: keep-alive",
+				])
+				var req_err: int = _sse_client.request(HTTPClient.METHOD_GET, _sse_path, headers)
+				if req_err != OK:
+					_schedule_sse_reconnect()
+					return
+				_sse_state = SSEState.REQUESTING
+				_sse_last_rx_s = now_s
+			elif st == HTTPClient.STATUS_CANT_CONNECT or st == HTTPClient.STATUS_CANT_RESOLVE or st == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR or st == HTTPClient.STATUS_CONNECTION_ERROR or st == HTTPClient.STATUS_DISCONNECTED:
+				_schedule_sse_reconnect()
+			elif (now_s - _sse_last_rx_s) > 8.0:
+				_schedule_sse_reconnect()
+
+		SSEState.REQUESTING:
+			if st == HTTPClient.STATUS_BODY:
+				var code: int = _sse_client.get_response_code()
+				if code == 301 or code == 302 or code == 307 or code == 308:
+					var loc: String = _get_header_ci(_sse_client.get_response_headers_as_dictionary(), "location")
+					if not loc.is_empty():
+						_start_sse_connection(loc)
+					else:
+						_schedule_sse_reconnect()
+					return
+				if code >= 200 and code < 300:
+					_sse_state = SSEState.STREAMING
+					_sse_fail_count = 0
+					_consecutive_poll_fails = 0
+					_sse_last_rx_s = now_s
+					is_sse_live = true
+					is_connection_synced = true
+					ping_updated.emit(last_ping_ms, true, true)
+					_read_sse_chunks()
+				else:
+					_schedule_sse_reconnect()
+			elif st == HTTPClient.STATUS_CONNECTION_ERROR or st == HTTPClient.STATUS_DISCONNECTED or st == HTTPClient.STATUS_CANT_CONNECT:
+				_schedule_sse_reconnect()
+			elif (now_s - _sse_last_rx_s) > 8.0:
+				_schedule_sse_reconnect()
+
+		SSEState.STREAMING:
+			if st == HTTPClient.STATUS_BODY:
+				_read_sse_chunks()
+				if (now_s - _sse_last_rx_s) > SSE_SILENCE_TIMEOUT_SEC:
+					_schedule_sse_reconnect()
+			elif st == HTTPClient.STATUS_CONNECTED:
+				# Stream ended cleanly; reconnect to keep listening
+				_schedule_sse_reconnect()
+			else:
+				_schedule_sse_reconnect()
+
+
+func _get_header_ci(hdrs: Dictionary, target_lower: String) -> String:
+	for k in hdrs.keys():
+		if str(k).to_lower() == target_lower:
+			return str(hdrs[k]).strip_edges()
+	return ""
+
+
+func _read_sse_chunks() -> void:
+	if _sse_client == null:
+		return
+	var loops: int = 0
+	while _sse_client.get_status() == HTTPClient.STATUS_BODY and loops < 12:
+		loops += 1
+		var chunk: PackedByteArray = _sse_client.read_response_body_chunk()
+		if chunk.is_empty():
+			break
+		_sse_last_rx_s = Time.get_ticks_msec() * 0.001
+		_sse_buffer += chunk.get_string_from_utf8()
+		_process_sse_buffer()
+
+
+func _process_sse_buffer() -> void:
+	while true:
+		var nl_idx: int = _sse_buffer.find("\n")
+		if nl_idx < 0:
+			break
+		var line: String = _sse_buffer.substr(0, nl_idx)
+		_sse_buffer = _sse_buffer.substr(nl_idx + 1)
+		if line.ends_with("\r"):
+			line = line.substr(0, line.length() - 1)
+		if line.is_empty():
+			if not _sse_event_name.is_empty() or not _sse_data_lines.is_empty():
+				var ev_type: String = _sse_event_name
+				var data_joined: String = "\n".join(_sse_data_lines)
+				_sse_event_name = ""
+				_sse_data_lines.clear()
+				_handle_sse_event(ev_type, data_joined)
+		elif line.begins_with("event:"):
+			_sse_event_name = line.substr(6).strip_edges()
+		elif line.begins_with("data:"):
+			_sse_data_lines.append(line.substr(5).strip_edges())
+
+
+func _handle_sse_event(ev_type: String, raw_data: String) -> void:
+	if not is_in_room:
+		return
+	if ev_type == "keep-alive":
+		return
+	if ev_type == "cancel" or ev_type == "auth_revoked":
+		_schedule_sse_reconnect()
+		return
+	if ev_type != "put" and ev_type != "patch":
+		return
+
+	var parsed: Dictionary = _json_parse(raw_data)
+	if not parsed["ok"] or not (parsed["data"] is Dictionary):
+		return
+	var payload: Dictionary = parsed["data"] as Dictionary
+	var rel_path: String = str(payload.get("path", "/"))
+	var val: Variant = payload.get("data", null)
+
+	var updated_room: Dictionary = current_room_data.duplicate(true)
+	if rel_path == "/" or rel_path.is_empty():
+		if val == null:
+			if not is_host:
+				_reset_room_state()
+				host_disconnected.emit("Oda kapatıldı veya artık mevcut değil.")
+			return
+		if val is Dictionary:
+			if ev_type == "put":
+				updated_room = (val as Dictionary).duplicate(true)
+			else:
+				_deep_merge_dict(updated_room, val as Dictionary)
+	else:
+		var segments: PackedStringArray = rel_path.strip_edges().trim_prefix("/").split("/", false)
+		if segments.size() > 0:
+			_apply_nested_path(updated_room, segments, val, ev_type == "patch")
+
+	_apply_incoming_room_snapshot(updated_room)
+
+
+func _deep_merge_dict(dst: Dictionary, src: Dictionary) -> void:
+	for k in src.keys():
+		var v: Variant = src[k]
+		if v == null:
+			dst.erase(k)
+		elif v is Dictionary and dst.has(k) and dst[k] is Dictionary:
+			_deep_merge_dict(dst[k] as Dictionary, v as Dictionary)
+		elif v is Dictionary:
+			dst[k] = (v as Dictionary).duplicate(true)
+		else:
+			dst[k] = v
+
+
+func _apply_nested_path(root: Dictionary, segments: PackedStringArray, val: Variant, is_patch: bool) -> void:
+	var cursor: Dictionary = root
+	for i in range(segments.size() - 1):
+		var seg: String = segments[i]
+		if not cursor.has(seg) or not (cursor[seg] is Dictionary):
+			if val == null:
+				return
+			cursor[seg] = {}
+		cursor = cursor[seg] as Dictionary
+	var leaf: String = segments[segments.size() - 1]
+	if val == null:
+		cursor.erase(leaf)
+	elif is_patch and val is Dictionary and cursor.has(leaf) and cursor[leaf] is Dictionary:
+		_deep_merge_dict(cursor[leaf] as Dictionary, val as Dictionary)
+	elif val is Dictionary:
+		cursor[leaf] = (val as Dictionary).duplicate(true)
+	else:
+		cursor[leaf] = val
+
+
+# ==============================================================================
+# PERSISTENT KEEP-ALIVE HTTPCLIENT WRITER (WARM TLS — REAL LOW PING!)
+# ==============================================================================
+
+func _init_keepalive_target() -> void:
+	_close_keepalive_client()
+	if not has_database_url():
+		return
+	var parts: Dictionary = _parse_url_parts(get_database_url())
+	_ka_host = str(parts["host"])
+	_ka_port = int(parts["port"])
+	_ka_use_tls = bool(parts["use_tls"])
+
+
+func _close_keepalive_client() -> void:
+	if _ka_client != null:
+		_ka_client.close()
+		_ka_client = null
+	_ka_state = KAState.IDLE
+	_ka_queue.clear()
+	_ka_active_req.clear()
+	_ka_resp_body = PackedByteArray()
+
+
+func _enqueue_keepalive_request(method: int, path: String, payload: Variant, callback: Callable = Callable(), measure_ping: bool = true) -> void:
+	if not is_in_room or not has_database_url():
+		if callback.is_valid():
+			callback.call(false, 0, null)
+		return
+	if _ka_host.is_empty():
+		_init_keepalive_target()
+	var body_str: String = ""
+	if method != HTTPClient.METHOD_GET and method != HTTPClient.METHOD_DELETE:
+		body_str = JSON.stringify(payload)
+	var parts: Dictionary = _parse_url_parts(get_database_url())
+	var full_path: String = "%s%s" % [str(parts["base_path"]), path]
+	_ka_queue.append({
+		"method": method,
+		"path": full_path,
+		"body": body_str,
+		"callback": callback,
+		"measure_ping": measure_ping,
+		"is_warm": false,
+		"retried": false,
+	})
+	_step_keepalive_writer()
+
+
+func _step_keepalive_writer() -> void:
+	if _ka_client == null and _ka_queue.is_empty() and _ka_active_req.is_empty():
+		return
+	if _ka_host.is_empty():
+		_init_keepalive_target()
+		if _ka_host.is_empty():
+			return
+
+	if _ka_client == null:
+		_ka_client = HTTPClient.new()
+		var tls: TLSOptions = TLSOptions.client() if _ka_use_tls else null
+		var err: int = _ka_client.connect_to_host(_ka_host, _ka_port, tls)
+		if err != OK:
+			_ka_fail_active_or_reconnect()
+			return
+		_ka_state = KAState.CONNECTING
+		_ka_req_start_ms = Time.get_ticks_msec()
+		return
+
+	var poll_err: int = _ka_client.poll()
+	if poll_err != OK:
+		_ka_fail_active_or_reconnect()
+		return
+
+	var st: int = _ka_client.get_status()
+	var now_ms: int = Time.get_ticks_msec()
+
+	match _ka_state:
+		KAState.CONNECTING:
+			if st == HTTPClient.STATUS_CONNECTED:
+				_ka_state = KAState.READY
+				_ka_dispatch_next()
+			elif st == HTTPClient.STATUS_CANT_CONNECT or st == HTTPClient.STATUS_CANT_RESOLVE or st == HTTPClient.STATUS_TLS_HANDSHAKE_ERROR or st == HTTPClient.STATUS_CONNECTION_ERROR or st == HTTPClient.STATUS_DISCONNECTED:
+				_ka_fail_active_or_reconnect()
+			elif (now_ms - _ka_req_start_ms) > KA_TIMEOUT_MS:
+				_ka_fail_active_or_reconnect()
+
+		KAState.READY:
+			if st == HTTPClient.STATUS_CONNECTED:
+				if not _ka_queue.is_empty():
+					_ka_dispatch_next()
+			else:
+				# Idle keep-alive socket closed by server; reconnect cleanly when needed
+				_ka_client.close()
+				_ka_client = null
+				_ka_state = KAState.IDLE
+				if not _ka_queue.is_empty():
+					_step_keepalive_writer()
+
+		KAState.WAIT_RESPONSE:
+			if st == HTTPClient.STATUS_BODY or st == HTTPClient.STATUS_CONNECTED:
+				_ka_resp_code = _ka_client.get_response_code()
+				_ka_resp_body = PackedByteArray()
+				if st == HTTPClient.STATUS_BODY:
+					_ka_state = KAState.READ_BODY
+					_ka_read_body()
+				else:
+					_ka_finish_active(true)
+			elif st == HTTPClient.STATUS_CONNECTION_ERROR or st == HTTPClient.STATUS_DISCONNECTED or st == HTTPClient.STATUS_CANT_CONNECT:
+				_ka_fail_active_or_reconnect()
+			elif (now_ms - _ka_req_start_ms) > KA_TIMEOUT_MS:
+				_ka_fail_active_or_reconnect()
+
+		KAState.READ_BODY:
+			if st == HTTPClient.STATUS_BODY:
+				_ka_read_body()
+			elif st == HTTPClient.STATUS_CONNECTED:
+				_ka_finish_active(true)
+			else:
+				_ka_finish_active(_ka_resp_code >= 200 and _ka_resp_code < 300)
+
+
+func _ka_dispatch_next() -> void:
+	if _ka_queue.is_empty() or _ka_client == null or _ka_client.get_status() != HTTPClient.STATUS_CONNECTED:
+		return
+	_ka_active_req = _ka_queue.pop_front()
+	_ka_active_req["is_warm"] = true
+	var method: int = int(_ka_active_req["method"])
+	var path: String = str(_ka_active_req["path"])
+	var body_str: String = str(_ka_active_req["body"])
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"Accept: application/json",
+		"Connection: keep-alive",
+	])
+	_ka_req_start_ms = Time.get_ticks_msec()
+	var err: int = _ka_client.request(method, path, headers, body_str)
+	if err != OK:
+		_ka_fail_active_or_reconnect()
+		return
+	_ka_state = KAState.WAIT_RESPONSE
+
+
+func _ka_read_body() -> void:
+	if _ka_client == null:
+		return
+	var loops: int = 0
+	while _ka_client.get_status() == HTTPClient.STATUS_BODY and loops < 8:
+		loops += 1
+		var chunk: PackedByteArray = _ka_client.read_response_body_chunk()
+		if chunk.is_empty():
+			break
+		_ka_resp_body.append_array(chunk)
+	if _ka_client.get_status() == HTTPClient.STATUS_CONNECTED:
+		_ka_finish_active(true)
+
+
+func _ka_finish_active(socket_still_open: bool) -> void:
+	var req: Dictionary = _ka_active_req
+	_ka_active_req = {}
+	var code: int = _ka_resp_code
+	var body_text: String = _ka_resp_body.get_string_from_utf8()
+	_ka_resp_body = PackedByteArray()
+	_ka_resp_code = 0
+
+	var ok_resp: bool = (code >= 200 and code < 300)
+	if ok_resp and is_in_room and bool(req.get("measure_ping", true)) and bool(req.get("is_warm", false)):
+		_record_ping_sample(_ka_req_start_ms)
+
+	if socket_still_open and _ka_client != null and _ka_client.get_status() == HTTPClient.STATUS_CONNECTED:
+		_ka_state = KAState.READY
+	else:
+		if _ka_client != null:
+			_ka_client.close()
+			_ka_client = null
+		_ka_state = KAState.IDLE
+
+	var cb: Callable = req.get("callback", Callable())
+	if cb.is_valid():
+		if not ok_resp:
+			cb.call(false, code, body_text)
+		else:
+			var parsed: Dictionary = _json_parse(body_text)
+			cb.call(parsed["ok"], code, parsed["data"] if parsed["ok"] else body_text)
+
+	if _ka_state == KAState.READY and not _ka_queue.is_empty():
+		_ka_dispatch_next()
+
+
+func _ka_fail_active_or_reconnect() -> void:
+	if _ka_client != null:
+		_ka_client.close()
+		_ka_client = null
+	_ka_state = KAState.IDLE
+
+	if not _ka_active_req.is_empty():
+		var req: Dictionary = _ka_active_req
+		_ka_active_req = {}
+		if not bool(req.get("retried", false)):
+			# Transparently retry once over a fresh Keep-Alive socket (e.g. server closed idle conn)
+			req["retried"] = true
+			_ka_queue.push_front(req)
+		else:
+			var cb: Callable = req.get("callback", Callable())
+			if cb.is_valid():
+				cb.call(false, 0, null)
 
 
 func _record_ping_sample(start_ms: int) -> void:
@@ -138,8 +645,8 @@ func _record_ping_sample(start_ms: int) -> void:
 		last_ping_ms = sample
 	else:
 		last_ping_ms = int(round(lerpf(float(last_ping_ms), float(sample), 0.35)))
-	is_connection_synced = (_consecutive_poll_fails == 0)
-	ping_updated.emit(last_ping_ms, is_connection_synced, fast_sync_enabled)
+	is_connection_synced = is_sse_live or (_consecutive_poll_fails == 0)
+	ping_updated.emit(last_ping_ms, is_connection_synced, is_sse_live)
 
 
 func _generate_player_id() -> String:
@@ -242,7 +749,7 @@ func set_custom_profile(new_name: String, new_hat: int, new_glasses: bool, new_c
 	appearance_id = coat_tone
 	_save_json_file(USER_PROFILE_PATH, get_profile_dict())
 	if is_in_room and str(current_room_data.get("status", "")) == "lobby":
-		_send_oneshot(
+		_enqueue_keepalive_request(
 			HTTPClient.METHOD_PATCH,
 			"/rooms/%s/players/%s.json" % [room_code, player_id],
 			{
@@ -253,7 +760,7 @@ func set_custom_profile(new_name: String, new_hat: int, new_glasses: bool, new_c
 				"coat": coat_tone,
 			},
 			Callable(),
-			5.0
+			true
 		)
 
 
@@ -261,7 +768,7 @@ func set_fast_sync_enabled(enabled: bool) -> void:
 	fast_sync_enabled = enabled
 	_save_user_config()
 	if is_in_room:
-		ping_updated.emit(last_ping_ms, is_connection_synced, fast_sync_enabled)
+		ping_updated.emit(last_ping_ms, is_connection_synced, is_sse_live)
 
 
 func normalize_database_url(raw_url: String) -> String:
@@ -344,7 +851,7 @@ func test_database_url(raw_url: String, callback: Callable) -> void:
 		if result != HTTPRequest.RESULT_SUCCESS:
 			callback.call(false, "Sunucuya ulaşılamadı — internet/URL kontrol et.")
 		elif response_code >= 200 and response_code < 300:
-			callback.call(true, "Bağlantı başarılı! (%d ms)" % rtt)
+			callback.call(true, "Bağlantı başarılı! (İlk TLS: %d ms • Oyun içi SSE aktif)" % rtt)
 		elif response_code == 401 or response_code == 403:
 			callback.call(false, "Erişim reddedildi (%d) — Firebase kurallarını kontrol et." % response_code)
 		elif response_code == 404:
@@ -374,13 +881,10 @@ func _send_oneshot(method: int, path: String, payload: Variant, callback: Callab
 
 	var req := HTTPRequest.new()
 	req.timeout = timeout_sec
-	var req_start_ms: int = Time.get_ticks_msec()
 	add_child(req)
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 		req.queue_free()
 		var ok_resp: bool = (result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300)
-		if ok_resp and is_in_room:
-			_record_ping_sample(req_start_ms)
 		if not callback.is_valid():
 			return
 		var text: String = body.get_string_from_utf8()
@@ -587,12 +1091,12 @@ func set_local_ready(ready: bool) -> void:
 			entry["ready"] = ready
 			pd[player_id] = entry
 			current_room_data["players"] = pd
-	_send_oneshot(
+	_enqueue_keepalive_request(
 		HTTPClient.METHOD_PATCH,
 		"/rooms/%s/players/%s.json" % [room_code, player_id],
 		{"ready": ready},
 		Callable(),
-		5.0
+		true
 	)
 
 
@@ -610,9 +1114,13 @@ func _enter_room_state(code: String, host_flag: bool, room_data: Dictionary) -> 
 	_hb_timer = 0.0
 	_input_seq = 0
 	_emote_seq = 0
+	_aim_seq = 0
 	_last_seen_event_seq = int(room_data.get("event_seq", 0))
+	_last_seen_aim_seq = 0
 	_consecutive_poll_fails = 0
 	is_connection_synced = true
+	is_sse_live = false
+	last_ping_ms = 0
 	_pending_room_patch.clear()
 	_active_push_patch.clear()
 	_push_retry_count = 0
@@ -633,11 +1141,15 @@ func _enter_room_state(code: String, host_flag: bool, room_data: Dictionary) -> 
 					"last_change_s": now_s,
 					"disconnected_reported": false,
 				}
-	ping_updated.emit(last_ping_ms, is_connection_synced, fast_sync_enabled)
+	_init_keepalive_target()
+	_start_sse_connection()
+	ping_updated.emit(last_ping_ms, is_connection_synced, is_sse_live)
 
 
 func _reset_room_state() -> void:
 	_room_session_gen += 1
+	_close_sse_connection()
+	_close_keepalive_client()
 	is_in_room = false
 	is_host = false
 	room_code = ""
@@ -645,11 +1157,15 @@ func _reset_room_state() -> void:
 	_poll_timer = 0.0
 	_hb_timer = 0.0
 	_last_seen_event_seq = 0
+	_last_seen_aim_seq = 0
 	_consecutive_poll_fails = 0
 	is_connection_synced = false
+	is_sse_live = false
+	last_ping_ms = 0
 	_my_ready_state = false
 	_pending_room_patch.clear()
 	_active_push_patch.clear()
+	_push_in_flight = false
 	_push_retry_count = 0
 	_local_settings_override.clear()
 	_settings_lock_until_ms = 0
@@ -686,12 +1202,12 @@ func update_host_settings(settings: Dictionary) -> void:
 	_local_settings_override = clean.duplicate(true)
 	_settings_lock_until_ms = Time.get_ticks_msec() + SETTINGS_LOCK_MS
 	current_room_data["settings"] = clean.duplicate(true)
-	_send_oneshot(
+	_enqueue_keepalive_request(
 		HTTPClient.METHOD_PATCH,
 		"/rooms/%s/settings.json" % room_code,
 		clean,
 		Callable(),
-		5.0
+		true
 	)
 
 
@@ -700,7 +1216,7 @@ func push_room_patch(patch: Dictionary) -> void:
 		return
 	if is_host:
 		var touched_auth_state: bool = false
-		for key_name in ["status", "match_id", "game", "event_seq", "event_queue"]:
+		for key_name in ["status", "match_id", "game", "event_seq", "event_queue", "settings"]:
 			if patch.has(key_name):
 				touched_auth_state = true
 				var val: Variant = patch[key_name]
@@ -732,7 +1248,6 @@ func push_lightweight_event(action: String, actor_id: String, target_id: String,
 	var eq_raw: Variant = current_room_data.get("event_queue", {})
 	var eq: Dictionary = (eq_raw as Dictionary).duplicate(true) if eq_raw is Dictionary else {}
 	eq["e_%d" % seq_id] = ev
-	# Prune older events so payload stays tiny
 	var keys_arr: Array = eq.keys()
 	if keys_arr.size() > MAX_EVENT_QUEUE_HISTORY:
 		var seq_pairs: Array[Dictionary] = []
@@ -763,15 +1278,27 @@ func _send_active_push() -> void:
 	if not is_in_room or room_code.is_empty() or not has_database_url():
 		_push_in_flight = false
 		return
-	var url: String = "%s/rooms/%s.json" % [get_database_url(), room_code]
-	var headers := PackedStringArray(["Content-Type: application/json", "Accept: application/json"])
-	var body_str: String = JSON.stringify(_active_push_patch)
 	_push_in_flight = true
-	_push_start_ms = Time.get_ticks_msec()
-	var err: int = _push_http.request(url, headers, HTTPClient.METHOD_PATCH, body_str)
-	if err != OK:
-		_push_in_flight = false
-		_merge_retry_patch()
+	var gen: int = _room_session_gen
+	_enqueue_keepalive_request(
+		HTTPClient.METHOD_PATCH,
+		"/rooms/%s.json" % room_code,
+		_active_push_patch,
+		func(ok: bool, _code: int, _data: Variant) -> void:
+			if gen != _room_session_gen:
+				return
+			_push_in_flight = false
+			if not is_in_room:
+				return
+			if not ok:
+				_merge_retry_patch()
+				return
+			_active_push_patch.clear()
+			_push_retry_count = 0
+			if not _pending_room_patch.is_empty():
+				_flush_push_queue(),
+		true
+	)
 
 
 func _merge_retry_patch() -> void:
@@ -790,20 +1317,6 @@ func _merge_retry_patch() -> void:
 		_push_retry_count = 0
 
 
-func _on_push_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
-	_push_in_flight = false
-	if not is_in_room:
-		return
-	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-		_merge_retry_patch()
-		return
-	_record_ping_sample(_push_start_ms)
-	_active_push_patch.clear()
-	_push_retry_count = 0
-	if not _pending_room_patch.is_empty():
-		_flush_push_queue()
-
-
 func send_player_input(match_id: int, turn_token: int, input_type: String, card_slot: int = -1, target_id: String = "", on_result: Callable = Callable()) -> void:
 	if not is_in_room or room_code.is_empty():
 		if on_result.is_valid():
@@ -819,17 +1332,39 @@ func send_player_input(match_id: int, turn_token: int, input_type: String, card_
 		"card_slot": card_slot,
 		"target_id": target_id,
 	}
-	_send_oneshot(
+	_enqueue_keepalive_request(
 		HTTPClient.METHOD_PUT,
 		"/rooms/%s/input.json" % room_code,
 		payload,
 		func(ok: bool, _code: int, _data: Variant) -> void:
-			if ok and is_in_room:
-				# Trigger an eager fast poll right after input lands to cut round-trip latency
-				_poll_timer = _get_active_poll_interval()
+			if ok and is_in_room and not is_sse_live:
+				_poll_timer = FALLBACK_POLL_FAST_SEC
 			if on_result.is_valid():
 				on_result.call(ok),
-		5.0
+		true
+	)
+
+
+func send_aim_preview(target_seat: int, target_id: String) -> void:
+	if not is_in_room or room_code.is_empty():
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if target_seat >= 0 and (now_ms - _last_aim_send_ms) < 110:
+		return
+	_last_aim_send_ms = now_ms
+	_aim_seq += 1
+	var payload: Dictionary = {
+		"seq": _aim_seq,
+		"actor_id": player_id,
+		"target_seat": target_seat,
+		"target_id": target_id,
+	}
+	_enqueue_keepalive_request(
+		HTTPClient.METHOD_PUT,
+		"/rooms/%s/aim_preview.json" % room_code,
+		payload,
+		Callable(),
+		true
 	)
 
 
@@ -842,24 +1377,24 @@ func send_emote(text: String) -> void:
 		"name": player_name,
 		"text": text,
 	}
-	_send_oneshot(
+	_enqueue_keepalive_request(
 		HTTPClient.METHOD_PUT,
 		"/rooms/%s/emotes/%s.json" % [room_code, player_id],
 		payload,
 		Callable(),
-		5.0
+		true
 	)
 
 
 func remove_player_from_lobby(pid: String) -> void:
 	if not is_in_room or not is_host or room_code.is_empty() or pid.is_empty():
 		return
-	_send_oneshot(
+	_enqueue_keepalive_request(
 		HTTPClient.METHOD_DELETE,
 		"/rooms/%s/players/%s.json" % [room_code, pid],
 		null,
 		Callable(),
-		5.0
+		false
 	)
 
 
@@ -874,16 +1409,16 @@ func mark_player_left_by_host(pid: String) -> void:
 			entry["left"] = true
 			pd[pid] = entry
 			current_room_data["players"] = pd
-	_send_oneshot(
+	_enqueue_keepalive_request(
 		HTTPClient.METHOD_PATCH,
 		"/rooms/%s/players/%s.json" % [room_code, pid],
 		{"left": true},
 		Callable(),
-		5.0
+		false
 	)
 
 
-func _start_poll() -> void:
+func _start_fallback_poll() -> void:
 	if not is_in_room or room_code.is_empty() or not has_database_url():
 		return
 	var url: String = "%s/rooms/%s.json" % [get_database_url(), room_code]
@@ -896,25 +1431,35 @@ func _start_poll() -> void:
 
 func _dispatch_new_events(room_dict: Dictionary) -> void:
 	var eq_raw: Variant = room_dict.get("event_queue", null)
-	if not (eq_raw is Dictionary):
-		return
-	var eq: Dictionary = eq_raw as Dictionary
-	var unseen: Array[Dictionary] = []
-	for ek in eq.keys():
-		var item: Variant = eq[ek]
-		if item is Dictionary:
-			var ev: Dictionary = item as Dictionary
-			var seq_val: int = int(ev.get("seq", 0))
-			if seq_val > _last_seen_event_seq:
-				unseen.append(ev)
-	if unseen.is_empty():
-		return
-	unseen.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a.get("seq", 0)) < int(b.get("seq", 0))
-	)
-	for ev in unseen:
-		_last_seen_event_seq = int(ev.get("seq", _last_seen_event_seq))
-		event_received.emit(ev)
+	if eq_raw is Dictionary:
+		var eq: Dictionary = eq_raw as Dictionary
+		var unseen: Array[Dictionary] = []
+		for ek in eq.keys():
+			var item: Variant = eq[ek]
+			if item is Dictionary:
+				var ev: Dictionary = item as Dictionary
+				var seq_val: int = int(ev.get("seq", 0))
+				if seq_val > _last_seen_event_seq:
+					unseen.append(ev)
+		if not unseen.is_empty():
+			unseen.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+				return int(a.get("seq", 0)) < int(b.get("seq", 0))
+			)
+			for ev in unseen:
+				_last_seen_event_seq = int(ev.get("seq", _last_seen_event_seq))
+				event_received.emit(ev)
+
+	var aim_raw: Variant = room_dict.get("aim_preview", null)
+	if aim_raw is Dictionary:
+		var aim_d: Dictionary = aim_raw as Dictionary
+		var a_seq: int = int(aim_d.get("seq", 0))
+		if a_seq != _last_seen_aim_seq:
+			_last_seen_aim_seq = a_seq
+			aim_preview_updated.emit(
+				str(aim_d.get("actor_id", "")),
+				int(aim_d.get("target_seat", -1)),
+				str(aim_d.get("target_id", ""))
+			)
 
 
 func _on_poll_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
@@ -923,13 +1468,14 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 		return
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
 		_consecutive_poll_fails += 1
-		if _consecutive_poll_fails >= 2:
+		if _consecutive_poll_fails >= 2 and not is_sse_live:
 			is_connection_synced = false
-			ping_updated.emit(last_ping_ms, false, fast_sync_enabled)
+			ping_updated.emit(last_ping_ms, false, is_sse_live)
 		return
 
 	_consecutive_poll_fails = 0
-	_record_ping_sample(_poll_start_ms)
+	if not is_sse_live and last_ping_ms <= 0:
+		_record_ping_sample(_poll_start_ms)
 
 	var text: String = body.get_string_from_utf8()
 	var parsed: Dictionary = _json_parse(text)
@@ -943,7 +1489,10 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			host_disconnected.emit("Oda kapatıldı veya artık mevcut değil.")
 		return
 
-	var room_dict: Dictionary = data as Dictionary
+	_apply_incoming_room_snapshot(data as Dictionary)
+
+
+func _apply_incoming_room_snapshot(room_dict: Dictionary) -> void:
 	var status: String = str(room_dict.get("status", ""))
 	if status == "closed":
 		if not is_host:
@@ -955,7 +1504,7 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 	if is_host and not _local_settings_override.is_empty() and Time.get_ticks_msec() < _settings_lock_until_ms:
 		room_dict["settings"] = _local_settings_override.duplicate(true)
 
-	# Protect Host authoritative match state against stale in-flight GET polls
+	# Protect Host authoritative match state against stale in-flight snapshots
 	if is_host and (_push_in_flight or not _pending_room_patch.is_empty() or Time.get_ticks_msec() < _host_state_lock_until_ms):
 		for key_name in ["status", "match_id", "game", "event_seq", "event_queue"]:
 			if current_room_data.has(key_name):
@@ -964,9 +1513,8 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 			else:
 				room_dict.erase(key_name)
 
-	# Clock-skew-free heartbeat disconnect checks
+	# Update heartbeat tracker
 	var now_s: float = Time.get_ticks_msec() * 0.001
-	var host_id_str: String = str(room_dict.get("host_id", ""))
 	var players_raw: Variant = room_dict.get("players", {})
 	var players_dict: Dictionary = players_raw if players_raw is Dictionary else {}
 
@@ -991,21 +1539,36 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				entry["disconnected_reported"] = false
 			_hb_tracker[pid] = entry
 
+	current_room_data = room_dict.duplicate(true)
+	if not _check_disconnect_timeouts():
+		return
+	_dispatch_new_events(current_room_data)
+	room_updated.emit(current_room_data.duplicate(true))
+
+
+func _check_disconnect_timeouts() -> bool:
+	if not is_in_room or current_room_data.is_empty():
+		return false
+	var now_s: float = Time.get_ticks_msec() * 0.001
+	var host_id_str: String = str(current_room_data.get("host_id", ""))
+	var players_raw: Variant = current_room_data.get("players", {})
+	var players_dict: Dictionary = players_raw if players_raw is Dictionary else {}
+
 	if not is_host:
 		if host_id_str.is_empty() or not players_dict.has(host_id_str):
 			_reset_room_state()
 			host_disconnected.emit("Oda kurucusu (Host) odadan ayrıldı.")
-			return
+			return false
 		var host_pd: Dictionary = players_dict[host_id_str] as Dictionary
 		if bool(host_pd.get("left", false)):
 			_reset_room_state()
 			host_disconnected.emit("Oda kurucusu (Host) odadan ayrıldı.")
-			return
+			return false
 		var host_entry: Dictionary = _hb_tracker.get(host_id_str, {"last_change_s": now_s})
 		if (now_s - float(host_entry["last_change_s"])) >= DISCONNECT_TIMEOUT_SEC:
 			_reset_room_state()
 			host_disconnected.emit("Oda kurucusu (Host) bağlantısı koptu.")
-			return
+			return false
 	else:
 		for pid_key in players_dict.keys():
 			var pid: String = str(pid_key)
@@ -1023,30 +1586,20 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 				entry["disconnected_reported"] = true
 				_hb_tracker[pid] = entry
 				guest_disconnected.emit(pid, str(pd.get("name", "Oyuncu")))
-
-	current_room_data = room_dict.duplicate(true)
-	_dispatch_new_events(current_room_data)
-	room_updated.emit(current_room_data.duplicate(true))
+	return true
 
 
 func _send_heartbeat() -> void:
 	if not is_in_room or room_code.is_empty() or not has_database_url():
 		return
 	_my_hb += 1
-	var url: String = "%s/rooms/%s/players/%s.json" % [get_database_url(), room_code, player_id]
-	var headers := PackedStringArray(["Content-Type: application/json", "Accept: application/json"])
-	var body_str: String = JSON.stringify({"hb": _my_hb})
-	_hb_in_flight = true
-	_hb_start_ms = Time.get_ticks_msec()
-	var err: int = _hb_http.request(url, headers, HTTPClient.METHOD_PATCH, body_str)
-	if err != OK:
-		_hb_in_flight = false
-
-
-func _on_heartbeat_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
-	_hb_in_flight = false
-	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300 and is_in_room:
-		_record_ping_sample(_hb_start_ms)
+	_enqueue_keepalive_request(
+		HTTPClient.METHOD_PATCH,
+		"/rooms/%s/players/%s.json" % [room_code, player_id],
+		{"hb": _my_hb},
+		Callable(),
+		true
+	)
 
 
 func get_active_players_sorted(room_data: Dictionary) -> Array[Dictionary]:
@@ -1063,14 +1616,20 @@ func get_active_players_sorted(room_data: Dictionary) -> Array[Dictionary]:
 		if bool(entry.get("left", false)):
 			continue
 		var app: int = clampi(int(entry.get("appearance", 0)), 0, 5)
-		entry["id"] = str(entry.get("id", pid_key))
+		var pid_str: String = str(entry.get("id", pid_key))
+		var base_name: String = str(entry.get("name", "Oyuncu")).strip_edges()
+		if base_name.is_empty():
+			base_name = "Oyuncu"
+		entry["id"] = pid_str
 		entry["seat"] = int(entry.get("seat", 0))
 		entry["appearance"] = app
 		entry["hat"] = clampi(int(entry.get("hat", app % 4)), 0, 3)
 		entry["glasses"] = bool(entry.get("glasses", int(entry["hat"]) == 2))
 		entry["coat"] = clampi(int(entry.get("coat", app)), 0, 5)
-		entry["name"] = str(entry.get("name", "Oyuncu"))
+		entry["raw_name"] = base_name
+		entry["name"] = base_name
 		entry["is_host"] = bool(entry.get("is_host", false))
+		entry["is_local"] = (pid_str == player_id)
 		entry["ready"] = bool(entry.get("ready", bool(entry["is_host"])))
 		result.append(entry)
 
@@ -1081,4 +1640,21 @@ func get_active_players_sorted(room_data: Dictionary) -> Array[Dictionary]:
 			return sa < sb
 		return str(a["id"]) < str(b["id"])
 	)
+
+	# Disambiguate duplicate player names automatically (e.g. "Oyuncu #1", "Oyuncu #2")
+	var name_counts: Dictionary = {}
+	for entry in result:
+		var key: String = str(entry["raw_name"]).to_lower()
+		name_counts[key] = int(name_counts.get(key, 0)) + 1
+
+	var seen_idx: Dictionary = {}
+	for i in range(result.size()):
+		var entry: Dictionary = result[i]
+		var key: String = str(entry["raw_name"]).to_lower()
+		if int(name_counts.get(key, 0)) > 1:
+			var num: int = int(seen_idx.get(key, 0)) + 1
+			seen_idx[key] = num
+			entry["name"] = "%s #%d" % [str(entry["raw_name"]), num]
+			result[i] = entry
+
 	return result

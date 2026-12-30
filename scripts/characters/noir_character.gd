@@ -49,6 +49,7 @@ var is_active_turn: bool = false
 var current_arm_pose: ArmPose = ArmPose.REST
 var _aim_target_world: Vector3 = Vector3.ZERO
 var _target_highlighted: bool = false
+var _target_locked: bool = false
 var _is_handcuffed: bool = false
 
 var _torso_pivot: Node3D
@@ -61,7 +62,9 @@ var _speech_label: Label3D
 var _name_label: Label3D
 var _target_marker_root: Node3D
 var _target_marker_label: Label3D
+var _target_halo_mat: StandardMaterial3D
 var _handcuff_label: Label3D
+var _handcuff_mesh_root: Node3D
 
 var _time: float = 0.0
 var _base_torso_y: float = 0.76
@@ -98,7 +101,7 @@ func _process(delta: float) -> void:
 	if _target_highlighted and _target_marker_root:
 		var pulse: float = 1.0 + sin(_time * 6.5) * 0.08
 		_target_marker_root.scale = Vector3.ONE * pulse
-		_target_marker_root.position.y = 1.76 + sin(_time * 4.5) * 0.025
+		_target_marker_root.position.y = 1.64 + sin(_time * 4.5) * 0.022
 
 
 func _make_mat(color: Color, roughness: float = 0.75, metallic: float = 0.05) -> StandardMaterial3D:
@@ -152,10 +155,12 @@ func _build_character() -> void:
 	torso_mesh.bottom_radius = 0.175
 	torso_mesh.height = 0.46
 	torso_mesh.radial_segments = 18
-	_add_mesh(_torso_pivot, "TorsoCoat", torso_mesh, Vector3(0.0, 0.22, 0.0), Vector3.ZERO, mat_coat)
+	var torso_mi: MeshInstance3D = _add_mesh(_torso_pivot, "TorsoCoat", torso_mesh, Vector3(0.0, 0.22, 0.0), Vector3.ZERO, mat_coat)
+	# Slightly flatten Z depth (front surface ~ -0.172) so shirt, tie & lapels sit cleanly proud with ZERO Z-fighting!
+	torso_mi.scale = Vector3(1.0, 1.0, 0.82)
 
 	var shoulder_mesh := CapsuleMesh.new()
-	shoulder_mesh.radius = 0.092
+	shoulder_mesh.radius = 0.090
 	shoulder_mesh.height = 0.50
 	shoulder_mesh.radial_segments = 14
 	_add_mesh(_torso_pivot, "Shoulders", shoulder_mesh, Vector3(0.0, 0.40, 0.0), Vector3(0.0, 0.0, 90.0), mat_coat_trim)
@@ -168,17 +173,17 @@ func _build_character() -> void:
 	_add_mesh(_torso_pivot, "CoatCollar", collar_mesh, Vector3(0.0, 0.45, 0.015), Vector3(-6.0, 0.0, 0.0), mat_coat_trim)
 
 	var shirt_mesh := BoxMesh.new()
-	shirt_mesh.size = Vector3(0.11, 0.24, 0.04)
-	_add_mesh(_torso_pivot, "ShirtFront", shirt_mesh, Vector3(0.0, 0.31, -0.178), Vector3(8.0, 0.0, 0.0), mat_shirt)
+	shirt_mesh.size = Vector3(0.104, 0.23, 0.022)
+	_add_mesh(_torso_pivot, "ShirtFront", shirt_mesh, Vector3(0.0, 0.305, -0.188), Vector3(6.0, 0.0, 0.0), mat_shirt)
 
 	var tie_mesh := BoxMesh.new()
-	tie_mesh.size = Vector3(0.036, 0.22, 0.02)
-	_add_mesh(_torso_pivot, "Tie", tie_mesh, Vector3(0.0, 0.29, -0.198), Vector3(8.0, 0.0, 0.0), mat_accent)
+	tie_mesh.size = Vector3(0.032, 0.21, 0.012)
+	_add_mesh(_torso_pivot, "Tie", tie_mesh, Vector3(0.0, 0.295, -0.207), Vector3(6.0, 0.0, 0.0), mat_accent)
 
 	var lapel_mesh := BoxMesh.new()
-	lapel_mesh.size = Vector3(0.056, 0.25, 0.042)
-	_add_mesh(_torso_pivot, "LapelLeft", lapel_mesh, Vector3(-0.078, 0.32, -0.176), Vector3(6.0, 14.0, -10.0), mat_coat_trim)
-	_add_mesh(_torso_pivot, "LapelRight", lapel_mesh, Vector3(0.078, 0.32, -0.176), Vector3(6.0, -14.0, 10.0), mat_coat_trim)
+	lapel_mesh.size = Vector3(0.052, 0.24, 0.020)
+	_add_mesh(_torso_pivot, "LapelLeft", lapel_mesh, Vector3(-0.084, 0.315, -0.192), Vector3(6.0, 16.0, -10.0), mat_coat_trim)
+	_add_mesh(_torso_pivot, "LapelRight", lapel_mesh, Vector3(0.084, 0.315, -0.192), Vector3(6.0, -16.0, 10.0), mat_coat_trim)
 
 	# Left resting arm (static upper arm + table resting forearm/hand)
 	var upper_arm := CapsuleMesh.new()
@@ -382,15 +387,15 @@ func _build_character() -> void:
 
 	_name_label = Label3D.new()
 	_name_label.name = "NameTag3D"
-	_name_label.position = Vector3(0.0, 1.62, -0.02)
+	_name_label.position = Vector3(0.0, 1.54, -0.02)
 	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_name_label.font_size = 24
-	_name_label.pixel_size = 0.0017
+	_name_label.font_size = 20
+	_name_label.pixel_size = 0.00135
 	_name_label.modulate = Color(1.0, 0.92, 0.74, 1.0)
-	_name_label.outline_modulate = Color(0.05, 0.04, 0.03, 0.95)
-	_name_label.outline_size = 8
+	_name_label.outline_modulate = Color(0.05, 0.04, 0.03, 0.96)
+	_name_label.outline_size = 7
 	_name_label.shaded = false
-	_name_label.no_depth_test = true
+	_name_label.no_depth_test = false
 	_name_label.render_priority = 1
 	_name_label.text = character_name
 	_name_label.visible = show_name_tag
@@ -399,43 +404,68 @@ func _build_character() -> void:
 	# Handcuffed status tag above name
 	_handcuff_label = Label3D.new()
 	_handcuff_label.name = "HandcuffTag3D"
-	_handcuff_label.position = Vector3(0.0, 1.69, -0.02)
+	_handcuff_label.position = Vector3(0.0, 1.62, -0.02)
 	_handcuff_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_handcuff_label.font_size = 22
-	_handcuff_label.pixel_size = 0.0016
-	_handcuff_label.modulate = Color(0.68, 0.88, 1.0, 1.0)
+	_handcuff_label.font_size = 19
+	_handcuff_label.pixel_size = 0.00135
+	_handcuff_label.modulate = Color(0.72, 0.90, 1.0, 1.0)
 	_handcuff_label.outline_modulate = Color(0.05, 0.09, 0.14, 0.96)
-	_handcuff_label.outline_size = 8
+	_handcuff_label.outline_size = 7
 	_handcuff_label.shaded = false
-	_handcuff_label.no_depth_test = true
+	_handcuff_label.no_depth_test = false
 	_handcuff_label.render_priority = 2
 	_handcuff_label.text = "[KELEPÇELİ]"
 	_handcuff_label.visible = false
 	add_child(_handcuff_label)
 
+	# 3D Metal Handcuffs resting visibly on the character's hands on the bar table!
+	_handcuff_mesh_root = Node3D.new()
+	_handcuff_mesh_root.name = "Handcuffs3D"
+	_handcuff_mesh_root.position = Vector3(0.0, 0.858, -0.37)
+	_handcuff_mesh_root.visible = false
+	add_child(_handcuff_mesh_root)
+
+	var mat_steel := _make_mat(Color(0.76, 0.80, 0.84), 0.22, 0.92)
+	var cuff_torus := TorusMesh.new()
+	cuff_torus.inner_radius = 0.036
+	cuff_torus.outer_radius = 0.048
+	cuff_torus.rings = 18
+	cuff_torus.ring_segments = 8
+	_add_mesh(_handcuff_mesh_root, "CuffRingLeft", cuff_torus, Vector3(-0.14, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
+	_add_mesh(_handcuff_mesh_root, "CuffRingRight", cuff_torus, Vector3(0.14, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
+	var link_mesh := TorusMesh.new()
+	link_mesh.inner_radius = 0.012
+	link_mesh.outer_radius = 0.018
+	link_mesh.rings = 12
+	link_mesh.ring_segments = 6
+	for li in range(5):
+		var lx: float = lerpf(-0.088, 0.088, float(li) / 4.0)
+		var lrot := Vector3(90.0, 0.0, 0.0) if (li % 2 == 0) else Vector3(0.0, 0.0, 0.0)
+		_add_mesh(_handcuff_mesh_root, "ChainLink_%d" % li, link_mesh, Vector3(lx, -0.008, -0.012), lrot, mat_steel)
+
 	# Bright green pulsing [HEDEF SEÇ] indicator for target shooting
 	_target_marker_root = Node3D.new()
 	_target_marker_root.name = "TargetSelectMarker"
-	_target_marker_root.position = Vector3(0.0, 1.76, -0.02)
+	_target_marker_root.position = Vector3(0.0, 1.64, -0.02)
 	_target_marker_root.visible = false
 	add_child(_target_marker_root)
 
 	var ring_mi := MeshInstance3D.new()
 	ring_mi.name = "TargetHalo"
 	var halo_torus := TorusMesh.new()
-	halo_torus.inner_radius = 0.15
-	halo_torus.outer_radius = 0.175
+	halo_torus.inner_radius = 0.145
+	halo_torus.outer_radius = 0.172
 	halo_torus.rings = 24
 	halo_torus.ring_segments = 8
 	ring_mi.mesh = halo_torus
-	var halo_mat := StandardMaterial3D.new()
-	halo_mat.albedo_color = Color(0.24, 1.0, 0.46)
-	halo_mat.emission_enabled = true
-	halo_mat.emission = Color(0.18, 0.96, 0.42)
-	halo_mat.emission_energy_multiplier = 3.2
-	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ring_mi.material_override = halo_mat
-	ring_mi.position = Vector3(0.0, -0.22, 0.0)
+	_target_halo_mat = StandardMaterial3D.new()
+	_target_halo_mat.albedo_color = Color(0.24, 1.0, 0.46)
+	_target_halo_mat.emission_enabled = true
+	_target_halo_mat.emission = Color(0.18, 0.96, 0.42)
+	_target_halo_mat.emission_energy_multiplier = 3.2
+	_target_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mi.material_override = _target_halo_mat
+	ring_mi.position = Vector3(0.0, -0.18, 0.0)
 	ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_target_marker_root.add_child(ring_mi)
 
@@ -443,13 +473,13 @@ func _build_character() -> void:
 	_target_marker_label.name = "TargetLabel3D"
 	_target_marker_label.position = Vector3(0.0, 0.02, 0.0)
 	_target_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_target_marker_label.font_size = 30
-	_target_marker_label.pixel_size = 0.0020
+	_target_marker_label.font_size = 24
+	_target_marker_label.pixel_size = 0.00155
 	_target_marker_label.modulate = Color(0.38, 1.0, 0.56, 1.0)
 	_target_marker_label.outline_modulate = Color(0.02, 0.12, 0.05, 0.98)
-	_target_marker_label.outline_size = 10
+	_target_marker_label.outline_size = 8
 	_target_marker_label.shaded = false
-	_target_marker_label.no_depth_test = true
+	_target_marker_label.no_depth_test = false
 	_target_marker_label.render_priority = 3
 	_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
 	_target_marker_root.add_child(_target_marker_label)
@@ -623,10 +653,24 @@ func set_display_name(new_name: String, show_tag: bool = true) -> void:
 		_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
 
 
-func set_target_highlight(active: bool) -> void:
+func set_target_highlight(active: bool, is_locked: bool = false) -> void:
 	_target_highlighted = active and not is_eliminated
+	_target_locked = is_locked and _target_highlighted
 	if _target_marker_root:
 		_target_marker_root.visible = _target_highlighted
+	if _target_marker_label:
+		if _target_locked:
+			_target_marker_label.text = "[ATEŞE HAZIR]\n%s" % character_name
+			_target_marker_label.modulate = Color(1.0, 0.36, 0.28, 1.0)
+			_target_marker_label.outline_modulate = Color(0.18, 0.02, 0.02, 0.98)
+		else:
+			_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
+			_target_marker_label.modulate = Color(0.38, 1.0, 0.56, 1.0)
+			_target_marker_label.outline_modulate = Color(0.02, 0.12, 0.05, 0.98)
+	if _target_halo_mat:
+		var col := Color(1.0, 0.28, 0.22) if _target_locked else Color(0.24, 1.0, 0.46)
+		_target_halo_mat.albedo_color = col
+		_target_halo_mat.emission = col
 	if _name_label:
 		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted
 
@@ -635,12 +679,15 @@ func set_handcuffed_visual(active: bool) -> void:
 	_is_handcuffed = active and not is_eliminated
 	if _handcuff_label:
 		_handcuff_label.visible = _is_handcuffed
+	if _handcuff_mesh_root:
+		_handcuff_mesh_root.visible = _is_handcuffed
 
 
 func play_eliminate_animation() -> void:
 	is_eliminated = true
 	is_active_turn = false
 	_target_highlighted = false
+	_target_locked = false
 	_is_handcuffed = false
 	if _name_label:
 		_name_label.visible = false
@@ -648,6 +695,8 @@ func play_eliminate_animation() -> void:
 		_target_marker_root.visible = false
 	if _handcuff_label:
 		_handcuff_label.visible = false
+	if _handcuff_mesh_root:
+		_handcuff_mesh_root.visible = false
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
@@ -675,6 +724,7 @@ func reset_pose() -> void:
 	is_eliminated = false
 	is_active_turn = false
 	_target_highlighted = false
+	_target_locked = false
 	_is_handcuffed = false
 	if _elim_tween and _elim_tween.is_valid():
 		_elim_tween.kill()
@@ -687,6 +737,8 @@ func reset_pose() -> void:
 		_target_marker_root.visible = false
 	if _handcuff_label:
 		_handcuff_label.visible = false
+	if _handcuff_mesh_root:
+		_handcuff_mesh_root.visible = false
 	if _name_label:
 		_name_label.visible = show_name_tag
 	if _torso_pivot:

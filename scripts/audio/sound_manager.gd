@@ -20,6 +20,7 @@ var _wav_reload: AudioStreamWAV
 var _wav_heartbeat: AudioStreamWAV
 var _wav_card: AudioStreamWAV
 var _wav_ambience: AudioStreamWAV
+var _wav_death_shock: AudioStreamWAV
 
 
 func _ready() -> void:
@@ -115,6 +116,10 @@ func play_card_use() -> void:
 	_play_stream(_wav_card, -6.0, 1.0)
 
 
+func play_death_shock() -> void:
+	_play_stream(_wav_death_shock, 1.5, 1.0)
+
+
 func start_heartbeat() -> void:
 	if is_muted:
 		return
@@ -168,6 +173,7 @@ func _generate_all_streams() -> void:
 	_wav_heartbeat = _synth_heartbeat()
 	_wav_card = _synth_card_snap()
 	_wav_ambience = _synth_bar_ambience()
+	_wav_death_shock = _synth_death_shock()
 
 
 func _synth_metal_tick() -> AudioStreamWAV:
@@ -307,3 +313,24 @@ func _synth_bar_ambience() -> AudioStreamWAV:
 			fade = float(count - i) / 1200.0
 		buf[i] = clampf(sample * fade * 0.55, -1.0, 1.0)
 	return _make_wav(buf, true)
+
+
+func _synth_death_shock() -> AudioStreamWAV:
+	# Heavy muffled low-frequency impact + eerie decaying ear-ringing (tinnitus)
+	var count: int = int(SAMPLE_RATE * 1.65)
+	var buf := PackedFloat32Array()
+	buf.resize(count)
+	var lp: float = 0.0
+	for i in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var white: float = randf_range(-1.0, 1.0)
+		lp = lp * 0.94 + white * 0.06
+		var sub_boom: float = sin(TAU * lerpf(92.0, 28.0, minf(1.0, t * 4.5)) * t) * exp(-t * 5.2) * 0.92
+		var muffle_noise: float = lp * exp(-t * 3.4) * 0.65
+		# Smooth tinnitus fade-in after 0.08s, decaying gently over 1.5s
+		var ring_attack: float = clampf((t - 0.06) / 0.14, 0.0, 1.0)
+		var ring_env: float = ring_attack * exp(-t * 1.55) * 0.22
+		var ring: float = (sin(TAU * 3380.0 * t) * 0.72 + sin(TAU * 3405.0 * t) * 0.28) * ring_env
+		buf[i] = tanh((sub_boom + muffle_noise + ring) * 1.25)
+	return _make_wav(buf)
+

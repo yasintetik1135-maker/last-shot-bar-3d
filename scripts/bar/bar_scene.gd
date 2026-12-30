@@ -942,8 +942,18 @@ func get_player_gun_aim_transform() -> Transform3D:
 
 
 func get_player_aim_at_target_transform(target_world_pos: Vector3) -> Transform3D:
-	var origin: Vector3 = Vector3(0.08, 1.24, 0.68)
-	var xf := Transform3D(Basis(), origin)
-	if origin.distance_squared_to(target_world_pos) > 0.01:
+	# Anchor revolver cleanly in front of local player's right shoulder along the aim direction
+	# so the -Z muzzle visibly aims straight at ANY seat around the table (left, center, or right)!
+	var eye_origin := Vector3(0.0, 1.42, 1.04)
+	var to_target: Vector3 = target_world_pos - eye_origin
+	var dir_flat := Vector3(to_target.x, 0.0, to_target.z)
+	if dir_flat.length_squared() < 0.001:
+		dir_flat = Vector3(0.0, 0.0, -1.0)
+	else:
+		dir_flat = dir_flat.normalized()
+	var right_vec: Vector3 = dir_flat.cross(Vector3.UP).normalized()
+	var gun_origin: Vector3 = eye_origin + dir_flat * 0.42 + right_vec * 0.11 + Vector3(0.0, -0.17, 0.0)
+	var xf := Transform3D(Basis(), gun_origin)
+	if gun_origin.distance_squared_to(target_world_pos) > 0.01:
 		xf = xf.looking_at(target_world_pos, Vector3.UP)
 	return xf

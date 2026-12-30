@@ -1,0 +1,17 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="PackedScene" path="res://scenes/bar/bar_scene.tscn" id="2_bar"]
+[ext_resource type="Script" path="res://scripts/camera/table_camera.gd" id="3_cam"]
+[ext_resource type="PackedScene" path="res://scenes/ui/main_hud.tscn" id="4_hud"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="BarScene" parent="." instance=ExtResource("2_bar")]
+
+[node name="TableCamera" type="Camera3D" parent="."]
+current = true
+script = ExtResource("3_cam")
+
+[node name="MainHUD" parent="." instance=ExtResource("4_hud")]

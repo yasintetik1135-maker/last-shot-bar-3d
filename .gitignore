@@ -1,0 +1,24 @@
+# Godot 4+ specific ignores
+.godot/
+*.translation
+
+# Android / Build artifacts & Secrets
+*.apk
+*.aab
+*.aab.idsig
+*.apk.idsig
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+build/
+dist/
+export/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+*~

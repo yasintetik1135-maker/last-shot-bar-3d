@@ -11,6 +11,13 @@ const CYLINDER_RADIUS: float = 0.0285
 const CYLINDER_LENGTH: float = 0.054
 const SOCKET_LOCAL_POS: Vector3 = Vector3(0.0, 0.062, -0.082)
 
+const TEX_GUNMETAL_DIFF: Texture2D = preload("res://assets/textures/revolver/gunmetal_diff.jpg")
+const TEX_GUNMETAL_NOR: Texture2D = preload("res://assets/textures/revolver/gunmetal_nor.jpg")
+const TEX_GUNMETAL_ROUGH: Texture2D = preload("res://assets/textures/revolver/gunmetal_rough.jpg")
+const TEX_WALNUT_DIFF: Texture2D = preload("res://assets/textures/revolver/walnut_diff.jpg")
+const TEX_WALNUT_NOR: Texture2D = preload("res://assets/textures/revolver/walnut_nor.jpg")
+const TEX_WALNUT_ROUGH: Texture2D = preload("res://assets/textures/revolver/walnut_rough.jpg")
+
 @export var loaded_chambers: Array[int] = [0]
 @export var heroic_scale: float = 1.32
 
@@ -32,9 +39,11 @@ var _muzzle_sparks: GPUParticles3D
 var _bullet_nodes: Array[Node3D] = []
 
 var _mat_gunmetal: StandardMaterial3D
+var _mat_gunmetal_dark: StandardMaterial3D
 var _mat_steel_bright: StandardMaterial3D
 var _mat_dark_bore: StandardMaterial3D
 var _mat_wood_grip: StandardMaterial3D
+var _mat_grip_checkered: StandardMaterial3D
 var _mat_brass: StandardMaterial3D
 var _mat_primer: StandardMaterial3D
 var _mat_copper_tip: StandardMaterial3D
@@ -52,61 +61,68 @@ func _ready() -> void:
 
 
 func _create_materials() -> void:
-	var metal_noise := FastNoiseLite.new()
-	metal_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
-	metal_noise.frequency = 0.09
-	var metal_tex := NoiseTexture2D.new()
-	metal_tex.width = 128
-	metal_tex.height = 128
-	metal_tex.seamless = true
-	metal_tex.noise = metal_noise
-	metal_tex.as_normal_map = true
-	metal_tex.bump_strength = 1.1
-
-	# Rich satin gunmetal steel (roughness 0.45 prevents harsh white specular blowout on barrel)
+	# Satin blued gunmetal steel driven by CC0 512x512 metal PBR maps
 	_mat_gunmetal = StandardMaterial3D.new()
-	_mat_gunmetal.albedo_color = Color(0.30, 0.33, 0.38)
-	_mat_gunmetal.metallic = 0.82
-	_mat_gunmetal.roughness = 0.46
+	_mat_gunmetal.albedo_color = Color(0.42, 0.46, 0.52)
+	_mat_gunmetal.albedo_texture = TEX_GUNMETAL_DIFF
+	_mat_gunmetal.metallic = 0.86
+	_mat_gunmetal.roughness = 0.42
+	_mat_gunmetal.roughness_texture = TEX_GUNMETAL_ROUGH
 	_mat_gunmetal.normal_enabled = true
-	_mat_gunmetal.normal_texture = metal_tex
-	_mat_gunmetal.normal_scale = 0.16
+	_mat_gunmetal.normal_texture = TEX_GUNMETAL_NOR
+	_mat_gunmetal.normal_scale = 0.24
+	_mat_gunmetal.uv1_scale = Vector3(3.0, 3.0, 1.0)
 
-	# Satin brushed steel accents (hammer, trigger, ejector rod, rims)
+	# Deeper blued steel for top rib, fluted underlug, trigger guard & grip straps
+	_mat_gunmetal_dark = StandardMaterial3D.new()
+	_mat_gunmetal_dark.albedo_color = Color(0.24, 0.27, 0.32)
+	_mat_gunmetal_dark.albedo_texture = TEX_GUNMETAL_DIFF
+	_mat_gunmetal_dark.metallic = 0.88
+	_mat_gunmetal_dark.roughness = 0.38
+	_mat_gunmetal_dark.roughness_texture = TEX_GUNMETAL_ROUGH
+	_mat_gunmetal_dark.normal_enabled = true
+	_mat_gunmetal_dark.normal_texture = TEX_GUNMETAL_NOR
+	_mat_gunmetal_dark.normal_scale = 0.28
+	_mat_gunmetal_dark.uv1_scale = Vector3(3.5, 3.5, 1.0)
+
+	# Satin brushed steel accents (hammer, trigger, ejector rod, rims, extractor star)
 	_mat_steel_bright = StandardMaterial3D.new()
-	_mat_steel_bright.albedo_color = Color(0.52, 0.55, 0.60)
-	_mat_steel_bright.metallic = 0.82
-	_mat_steel_bright.roughness = 0.40
+	_mat_steel_bright.albedo_color = Color(0.56, 0.59, 0.64)
+	_mat_steel_bright.metallic = 0.85
+	_mat_steel_bright.roughness = 0.36
+	_mat_steel_bright.normal_enabled = true
+	_mat_steel_bright.normal_texture = TEX_GUNMETAL_NOR
+	_mat_steel_bright.normal_scale = 0.14
+	_mat_steel_bright.uv1_scale = Vector3(4.0, 4.0, 1.0)
 
 	_mat_dark_bore = StandardMaterial3D.new()
 	_mat_dark_bore.albedo_color = Color(0.02, 0.018, 0.018)
 	_mat_dark_bore.metallic = 0.25
 	_mat_dark_bore.roughness = 0.90
 
-	# Rich walnut wood grain for the single-piece sculpted grip
-	var wood_noise := FastNoiseLite.new()
-	wood_noise.noise_type = FastNoiseLite.TYPE_PERLIN
-	wood_noise.frequency = 0.055
-	wood_noise.fractal_octaves = 3
-	var wood_grad := Gradient.new()
-	wood_grad.offsets = PackedFloat32Array([0.0, 0.45, 0.75, 1.0])
-	wood_grad.colors = PackedColorArray([
-		Color(0.20, 0.095, 0.045),
-		Color(0.34, 0.175, 0.085),
-		Color(0.25, 0.125, 0.060),
-		Color(0.40, 0.215, 0.105),
-	])
-	var wood_tex := NoiseTexture2D.new()
-	wood_tex.width = 128
-	wood_tex.height = 128
-	wood_tex.seamless = true
-	wood_tex.noise = wood_noise
-	wood_tex.color_ramp = wood_grad
-
+	# Rich walnut wood grain PBR maps for the single-piece sculpted grip
 	_mat_wood_grip = StandardMaterial3D.new()
-	_mat_wood_grip.albedo_texture = wood_tex
+	_mat_wood_grip.albedo_color = Color(0.76, 0.56, 0.40)
+	_mat_wood_grip.albedo_texture = TEX_WALNUT_DIFF
 	_mat_wood_grip.metallic = 0.04
-	_mat_wood_grip.roughness = 0.44
+	_mat_wood_grip.roughness = 0.46
+	_mat_wood_grip.roughness_texture = TEX_WALNUT_ROUGH
+	_mat_wood_grip.normal_enabled = true
+	_mat_wood_grip.normal_texture = TEX_WALNUT_NOR
+	_mat_wood_grip.normal_scale = 0.35
+	_mat_wood_grip.uv1_scale = Vector3(2.2, 2.2, 1.0)
+
+	# Darker tactile checkered-grain grip inlay panels for visual contrast
+	_mat_grip_checkered = StandardMaterial3D.new()
+	_mat_grip_checkered.albedo_color = Color(0.50, 0.34, 0.22)
+	_mat_grip_checkered.albedo_texture = TEX_WALNUT_DIFF
+	_mat_grip_checkered.metallic = 0.03
+	_mat_grip_checkered.roughness = 0.62
+	_mat_grip_checkered.roughness_texture = TEX_WALNUT_ROUGH
+	_mat_grip_checkered.normal_enabled = true
+	_mat_grip_checkered.normal_texture = TEX_WALNUT_NOR
+	_mat_grip_checkered.normal_scale = 0.65
+	_mat_grip_checkered.uv1_scale = Vector3(5.0, 5.0, 1.0)
 
 	# Bright gleaming brass for loaded cartridge rim & casing
 	_mat_brass = StandardMaterial3D.new()
@@ -202,22 +218,27 @@ func _build_frame(parent: Node3D) -> void:
 	# Top strap over cylinder
 	_add_box(parent, "TopStrap", Vector3(0.020, 0.008, 0.072), Vector3(0.0, 0.045, -0.006), Vector3.ZERO, _mat_gunmetal)
 	# Rear sight notch
-	_add_box(parent, "RearSightLeft", Vector3(0.0048, 0.0045, 0.012), Vector3(-0.006, 0.0505, 0.022), Vector3.ZERO, _mat_gunmetal)
-	_add_box(parent, "RearSightRight", Vector3(0.0048, 0.0045, 0.012), Vector3(0.006, 0.0505, 0.022), Vector3.ZERO, _mat_gunmetal)
+	_add_box(parent, "RearSightLeft", Vector3(0.0048, 0.0045, 0.012), Vector3(-0.006, 0.0505, 0.022), Vector3.ZERO, _mat_gunmetal_dark)
+	_add_box(parent, "RearSightRight", Vector3(0.0048, 0.0045, 0.012), Vector3(0.006, 0.0505, 0.022), Vector3.ZERO, _mat_gunmetal_dark)
 	# Bottom frame under cylinder
 	_add_box(parent, "BottomFrame", Vector3(0.020, 0.014, 0.066), Vector3(0.0, -0.021, -0.006), Vector3.ZERO, _mat_gunmetal)
 	# Front bridge (barrel mount)
 	_add_box(parent, "FrontBridge", Vector3(0.022, 0.064, 0.015), Vector3(0.0, 0.012, -0.046), Vector3.ZERO, _mat_gunmetal)
-	# Rear receiver body
+	# Rear receiver body + machined sideplate
 	_add_box(parent, "ReceiverRear", Vector3(0.023, 0.062, 0.032), Vector3(0.0, 0.008, 0.034), Vector3.ZERO, _mat_gunmetal)
-	# Sculpted recoil shield behind cylinder
+	_add_box(parent, "SidePlate", Vector3(0.0246, 0.044, 0.024), Vector3(0.0, 0.004, 0.034), Vector3.ZERO, _mat_gunmetal_dark)
+	# Sculpted recoil shield & beveled collar behind cylinder
 	_add_cyl(parent, "RecoilShield", 0.0275, 0.0275, 0.007, 28, Vector3(0.0, 0.012, 0.021), Vector3(90.0, 0.0, 0.0), _mat_gunmetal)
+	_add_cyl(parent, "RecoilShieldCollar", 0.0252, 0.0282, 0.004, 28, Vector3(0.0, 0.012, 0.025), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
 	# Firing pin bushing
 	_add_cyl(parent, "FiringPinBushing", 0.0038, 0.0038, 0.008, 12, Vector3(0.0, 0.0275, 0.021), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
 	# Cylinder release thumb latch
-	_add_box(parent, "CylinderLatch", Vector3(0.0045, 0.010, 0.015), Vector3(-0.0135, 0.018, 0.034), Vector3.ZERO, _mat_steel_bright)
+	_add_box(parent, "CylinderLatch", Vector3(0.0048, 0.011, 0.016), Vector3(-0.0135, 0.018, 0.034), Vector3.ZERO, _mat_steel_bright)
 	# Crane / Yoke hinge
 	_add_cyl(parent, "CraneHinge", 0.0055, 0.0055, 0.020, 12, Vector3(-0.011, -0.014, -0.035), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
+	# Steel backstrap & frontstrap framing the walnut grip
+	_add_box(parent, "GripBackStrap", Vector3(0.012, 0.118, 0.007), Vector3(0.0, -0.052, 0.088), Vector3(-30.0, 0.0, 0.0), _mat_gunmetal_dark)
+	_add_box(parent, "GripFrontStrap", Vector3(0.012, 0.105, 0.006), Vector3(0.0, -0.054, 0.052), Vector3(-29.0, 0.0, 0.0), _mat_gunmetal_dark)
 	# Smooth curved trigger guard (TorusMesh segment / clean ring)
 	var tg := MeshInstance3D.new()
 	tg.name = "TriggerGuardLoop"
@@ -227,34 +248,40 @@ func _build_frame(parent: Node3D) -> void:
 	torus.rings = 24
 	torus.ring_segments = 10
 	tg.mesh = torus
-	tg.material_override = _mat_gunmetal
+	tg.material_override = _mat_gunmetal_dark
 	tg.position = Vector3(0.0, -0.030, 0.008)
 	tg.rotation_degrees = Vector3(0.0, 0.0, 90.0)
 	tg.scale = Vector3(0.95, 0.55, 1.15)
 	parent.add_child(tg)
-	# Decorative sideplate screws
-	_add_cyl(parent, "SideScrew1", 0.0026, 0.0026, 0.025, 10, Vector3(0.0, 0.002, 0.032), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
-	_add_cyl(parent, "SideScrew2", 0.0023, 0.0023, 0.025, 10, Vector3(0.0, -0.012, 0.042), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
+	# Decorative sideplate screws (3 flush machined heads)
+	_add_cyl(parent, "SideScrew1", 0.0026, 0.0026, 0.0262, 10, Vector3(0.0, 0.006, 0.031), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
+	_add_cyl(parent, "SideScrew2", 0.0023, 0.0023, 0.0262, 10, Vector3(0.0, -0.012, 0.042), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
+	_add_cyl(parent, "SideScrew3", 0.0022, 0.0022, 0.0262, 10, Vector3(0.0, 0.020, 0.041), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
 
 
 func _build_barrel(parent: Node3D) -> void:
+	# Chamfered barrel-to-frame forcing cone collar
+	_add_cyl(parent, "ForcingConeCollar", 0.0138, 0.0156, 0.012, 20, Vector3(0.0, 0.0275, -0.056), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
 	# Main heavy barrel aligned with -Z
-	_add_cyl(parent, "BarrelTube", 0.0122, 0.0132, 0.138, 20, Vector3(0.0, 0.0275, -0.120), Vector3(90.0, 0.0, 0.0), _mat_gunmetal)
-	# Polished muzzle crown
-	_add_cyl(parent, "MuzzleCrown", 0.0112, 0.0123, 0.0045, 20, Vector3(0.0, 0.0275, -0.190), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
+	_add_cyl(parent, "BarrelTube", 0.0122, 0.0132, 0.138, 22, Vector3(0.0, 0.0275, -0.120), Vector3(90.0, 0.0, 0.0), _mat_gunmetal)
+	# Polished muzzle crown & recessed chamfer bevel
+	_add_cyl(parent, "MuzzleCrownBevel", 0.0124, 0.0130, 0.005, 22, Vector3(0.0, 0.0275, -0.1865), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
+	_add_cyl(parent, "MuzzleCrown", 0.0112, 0.0123, 0.0045, 22, Vector3(0.0, 0.0275, -0.190), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
 	# Deep dark muzzle bore
 	_add_cyl(parent, "MuzzleBore", 0.0060, 0.0060, 0.012, 16, Vector3(0.0, 0.0275, -0.187), Vector3(90.0, 0.0, 0.0), _mat_dark_bore)
-	# Full-length ventilated top rib
-	_add_box(parent, "TopRib", Vector3(0.010, 0.0065, 0.134), Vector3(0.0, 0.0425, -0.118), Vector3.ZERO, _mat_gunmetal)
+	# Full-length ventilated top rib with crisp bridge posts
+	_add_box(parent, "TopRib", Vector3(0.010, 0.0065, 0.134), Vector3(0.0, 0.0425, -0.118), Vector3.ZERO, _mat_gunmetal_dark)
 	for i in range(4):
 		var z_vent: float = -0.072 - float(i) * 0.027
-		_add_box(parent, "RibVent_%d" % i, Vector3(0.011, 0.0036, 0.013), Vector3(0.0, 0.039, z_vent), Vector3.ZERO, _mat_dark_bore)
-	# Under-barrel lug & ejector rod shroud
-	_add_box(parent, "UnderLug", Vector3(0.012, 0.016, 0.112), Vector3(0.0, 0.012, -0.107), Vector3.ZERO, _mat_gunmetal)
-	_add_cyl(parent, "EjectorRod", 0.0035, 0.0035, 0.090, 12, Vector3(0.0, 0.011, -0.096), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	_add_cyl(parent, "EjectorTip", 0.0050, 0.0050, 0.009, 12, Vector3(0.0, 0.011, -0.142), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
+		_add_box(parent, "RibVent_%d" % i, Vector3(0.0112, 0.0036, 0.013), Vector3(0.0, 0.039, z_vent), Vector3.ZERO, _mat_dark_bore)
+	# Tapered under-barrel lug & ejector rod shroud
+	_add_box(parent, "UnderLug", Vector3(0.0124, 0.016, 0.116), Vector3(0.0, 0.012, -0.109), Vector3.ZERO, _mat_gunmetal_dark)
+	_add_box(parent, "UnderLugStep", Vector3(0.0142, 0.0055, 0.098), Vector3(0.0, 0.019, -0.100), Vector3.ZERO, _mat_gunmetal)
+	_add_cyl(parent, "EjectorRod", 0.0036, 0.0036, 0.092, 12, Vector3(0.0, 0.011, -0.096), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
+	_add_cyl(parent, "EjectorTip", 0.0052, 0.0050, 0.010, 12, Vector3(0.0, 0.011, -0.143), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
+	_add_cyl(parent, "EjectorKnurlRing", 0.0056, 0.0056, 0.0035, 12, Vector3(0.0, 0.011, -0.145), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
 	# Ramped front sight + brass bead
-	_add_box(parent, "FrontSightBase", Vector3(0.0046, 0.0115, 0.022), Vector3(0.0, 0.0495, -0.174), Vector3(-14.0, 0.0, 0.0), _mat_gunmetal)
+	_add_box(parent, "FrontSightBase", Vector3(0.0046, 0.0115, 0.022), Vector3(0.0, 0.0495, -0.174), Vector3(-14.0, 0.0, 0.0), _mat_gunmetal_dark)
 	_add_box(parent, "FrontSightBead", Vector3(0.0050, 0.0042, 0.0042), Vector3(0.0, 0.0535, -0.165), Vector3.ZERO, _mat_brass)
 
 
@@ -338,9 +365,18 @@ func _build_sculpted_grip(parent: Node3D) -> void:
 	grip_mi.material_override = _mat_wood_grip
 	parent.add_child(grip_mi)
 
-	# Subtle brass side medallions flush on the walnut grip
-	_add_cyl(parent, "BrassMedallionL", 0.0048, 0.0048, 0.002, 14, Vector3(-0.0145, -0.048, 0.068), Vector3(0.0, 0.0, 90.0), _mat_brass)
-	_add_cyl(parent, "BrassMedallionR", 0.0048, 0.0048, 0.002, 14, Vector3(0.0145, -0.048, 0.068), Vector3(0.0, 0.0, 90.0), _mat_brass)
+	# Tactile darker checkered walnut side inlay panels
+	_add_box(parent, "GripInlayL", Vector3(0.003, 0.056, 0.022), Vector3(-0.0142, -0.058, 0.075), Vector3(-30.0, 0.0, 0.0), _mat_grip_checkered)
+	_add_box(parent, "GripInlayR", Vector3(0.003, 0.056, 0.022), Vector3(0.0142, -0.058, 0.075), Vector3(-30.0, 0.0, 0.0), _mat_grip_checkered)
+
+	# Gleaming steel butt cap closing base of grip
+	var butt_cap := _add_cyl(parent, "GripButtCap", 0.0155, 0.0142, 0.006, 16, Vector3(0.0, -0.107, 0.108), Vector3(-26.0, 0.0, 0.0), _mat_gunmetal_dark)
+	butt_cap.scale = Vector3(0.88, 1.0, 1.18)
+
+	# Subtle brass side medallions & recessed brass grip screw
+	_add_cyl(parent, "BrassMedallionL", 0.0048, 0.0048, 0.0022, 14, Vector3(-0.0152, -0.044, 0.066), Vector3(0.0, 0.0, 90.0), _mat_brass)
+	_add_cyl(parent, "BrassMedallionR", 0.0048, 0.0048, 0.0022, 14, Vector3(0.0152, -0.044, 0.066), Vector3(0.0, 0.0, 90.0), _mat_brass)
+	_add_cyl(parent, "GripScrewBrass", 0.0028, 0.0028, 0.032, 10, Vector3(0.0, -0.068, 0.081), Vector3(0.0, 0.0, 90.0), _mat_brass)
 
 
 func _build_cylinder(parent: Node3D) -> void:
@@ -349,16 +385,24 @@ func _build_cylinder(parent: Node3D) -> void:
 	# Subtle beveled front & rear steel collars
 	_add_cyl(parent, "CylinderBevelFront", CYLINDER_RADIUS - 0.0018, CYLINDER_RADIUS, 0.002, 36, Vector3(0.0, 0.0, -(CYLINDER_LENGTH * 0.5 - 0.0008)), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
 	_add_cyl(parent, "CylinderBevelRear", CYLINDER_RADIUS, CYLINDER_RADIUS - 0.0018, 0.002, 36, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.5 - 0.0008), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	# Center arbor pin & extractor star
+	# Center arbor pin & 6-tooth rear extractor star
 	_add_cyl(parent, "CenterArbor", 0.0045, 0.0045, CYLINDER_LENGTH + 0.006, 12, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
+	for s_i in range(CHAMBER_COUNT):
+		var sa: float = float(s_i) * CHAMBER_STEP_RAD + CHAMBER_STEP_RAD * 0.5
+		var sx: float = sin(sa) * 0.0062
+		var sy: float = cos(sa) * 0.0062
+		var tooth := _add_box(parent, "ExtractorStar_%d" % s_i, Vector3(0.0024, 0.0065, 0.0018), Vector3(sx, sy, CYLINDER_LENGTH * 0.5 + 0.0014), Vector3(0.0, 0.0, -rad_to_deg(sa)), _mat_steel_bright)
+		tooth.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# 6 subtle flush dark-steel indexing grooves along the cylinder exterior (inset, NOT protruding)
+	# 6 subtle flush dark-blued indexing flutes along the cylinder exterior (inset, NOT protruding)
 	for i in range(CHAMBER_COUNT):
 		var groove_angle: float = float(i) * CHAMBER_STEP_RAD + CHAMBER_STEP_RAD * 0.5
 		var gx: float = sin(groove_angle) * (CYLINDER_RADIUS - 0.0006)
 		var gy: float = cos(groove_angle) * (CYLINDER_RADIUS - 0.0006)
-		var groove := _add_box(parent, "CylinderGroove_%d" % i, Vector3(0.0038, 0.0016, CYLINDER_LENGTH * 0.62), Vector3(gx, gy, -0.001), Vector3(0.0, 0.0, -rad_to_deg(groove_angle)), _mat_dark_bore)
+		var groove := _add_box(parent, "CylinderGroove_%d" % i, Vector3(0.0042, 0.0018, CYLINDER_LENGTH * 0.64), Vector3(gx, gy, -0.001), Vector3(0.0, 0.0, -rad_to_deg(groove_angle)), _mat_gunmetal_dark)
 		groove.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var notch := _add_box(parent, "CylinderStopNotch_%d" % i, Vector3(0.0028, 0.0015, 0.0055), Vector3(gx, gy, 0.016), Vector3(0.0, 0.0, -rad_to_deg(groove_angle)), _mat_dark_bore)
+		notch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# 6 cleanly recessed bullet chambers inside the cylinder faces
 	_bullet_nodes.clear()
@@ -396,7 +440,9 @@ func _build_cylinder(parent: Node3D) -> void:
 
 func _build_hammer(parent: Node3D) -> void:
 	_add_box(parent, "HammerBody", Vector3(0.0075, 0.025, 0.013), Vector3(0.0, 0.012, 0.004), Vector3(-16.0, 0.0, 0.0), _mat_steel_bright)
+	_add_box(parent, "HammerNose", Vector3(0.0042, 0.0065, 0.009), Vector3(0.0, 0.014, -0.005), Vector3(8.0, 0.0, 0.0), _mat_steel_bright)
 	_add_box(parent, "HammerSpur", Vector3(0.0085, 0.0055, 0.017), Vector3(0.0, 0.026, 0.013), Vector3(24.0, 0.0, 0.0), _mat_steel_bright)
+	_add_box(parent, "HammerKnurl", Vector3(0.0090, 0.0022, 0.008), Vector3(0.0, 0.0295, 0.015), Vector3(24.0, 0.0, 0.0), _mat_gunmetal_dark)
 
 
 func _build_trigger(parent: Node3D) -> void:

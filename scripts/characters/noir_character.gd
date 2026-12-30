@@ -72,11 +72,15 @@ var _target_marker_label: Label3D
 var _target_halo_mat: StandardMaterial3D
 var _handcuff_label: Label3D
 var _handcuff_mesh_root: Node3D
+var _left_cuff_ring: Node3D
+var _right_cuff_ring: Node3D
+var _handcuff_chain_links: Array[MeshInstance3D] = []
 
 var _time: float = 0.0
 var _base_torso_y: float = 0.76
 var _elim_tween: Tween
 var _arm_tween: Tween
+var _left_arm_tween: Tween
 var _emote_tween: Tween
 
 
@@ -129,6 +133,10 @@ func _process(delta: float) -> void:
 		var pulse: float = 1.0 + sin(_time * 6.5) * 0.08
 		_target_marker_root.scale = Vector3.ONE * pulse
 		_target_marker_root.position.y = 1.73 + sin(_time * 4.5) * 0.016
+
+	# Keep compact 3-link handcuff chain anchored strictly between the character's two wrists
+	if _is_handcuffed:
+		_update_handcuff_chain()
 
 
 func _make_mat(color: Color, roughness: float = 0.75, metallic: float = 0.05) -> StandardMaterial3D:
@@ -225,6 +233,36 @@ func _build_character() -> void:
 	_right_wrist_pivot = right_arm["wrist"] as Node3D
 	_right_hand_root = right_arm["hand"] as Node3D
 	_weapon_socket = right_arm["socket"] as Node3D
+
+	# Compact wrist-mounted steel cuffs (wrap around forearm local -Y; hole axis is +Y)
+	var mat_cuff_steel := _make_mat(Color(0.76, 0.80, 0.84), 0.24, 0.90)
+	var cuff_torus := TorusMesh.new()
+	cuff_torus.inner_radius = 0.036
+	cuff_torus.outer_radius = 0.043
+	cuff_torus.rings = 16
+	cuff_torus.ring_segments = 8
+	var lug_mesh := BoxMesh.new()
+	lug_mesh.size = Vector3(0.010, 0.012, 0.014)
+
+	_left_cuff_ring = Node3D.new()
+	_left_cuff_ring.name = "LeftWristCuff"
+	_left_cuff_ring.position = Vector3(0.0, -0.012, 0.0)
+	_left_cuff_ring.visible = false
+	_left_wrist_pivot.add_child(_left_cuff_ring)
+	var lc_mi := _add_mesh(_left_cuff_ring, "LeftCuffTorus", cuff_torus, Vector3.ZERO, Vector3.ZERO, mat_cuff_steel)
+	lc_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var lc_lug := _add_mesh(_left_cuff_ring, "LeftCuffLug", lug_mesh, Vector3(0.041, 0.0, 0.0), Vector3.ZERO, mat_cuff_steel)
+	lc_lug.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	_right_cuff_ring = Node3D.new()
+	_right_cuff_ring.name = "RightWristCuff"
+	_right_cuff_ring.position = Vector3(0.0, -0.012, 0.0)
+	_right_cuff_ring.visible = false
+	_right_wrist_pivot.add_child(_right_cuff_ring)
+	var rc_mi := _add_mesh(_right_cuff_ring, "RightCuffTorus", cuff_torus, Vector3.ZERO, Vector3.ZERO, mat_cuff_steel)
+	rc_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var rc_lug := _add_mesh(_right_cuff_ring, "RightCuffLug", lug_mesh, Vector3(-0.041, 0.0, 0.0), Vector3.ZERO, mat_cuff_steel)
+	rc_lug.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# Neck & Head
 	var neck_mesh := CylinderMesh.new()
@@ -404,30 +442,22 @@ func _build_character() -> void:
 	_handcuff_label.visible = false
 	add_child(_handcuff_label)
 
-	# 3D Metal Handcuffs resting visibly on the character's nested wrists in REST pose
+	# Compact 3-link sagging steel chain positioned dynamically between wrist lugs
 	_handcuff_mesh_root = Node3D.new()
 	_handcuff_mesh_root.name = "Handcuffs3D"
-	_handcuff_mesh_root.position = Vector3(0.0, 0.87, -0.34)
 	_handcuff_mesh_root.visible = false
 	add_child(_handcuff_mesh_root)
 
-	var mat_steel := _make_mat(Color(0.76, 0.80, 0.84), 0.22, 0.92)
-	var cuff_torus := TorusMesh.new()
-	cuff_torus.inner_radius = 0.036
-	cuff_torus.outer_radius = 0.048
-	cuff_torus.rings = 18
-	cuff_torus.ring_segments = 8
-	_add_mesh(_handcuff_mesh_root, "CuffRingLeft", cuff_torus, Vector3(-0.22, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
-	_add_mesh(_handcuff_mesh_root, "CuffRingRight", cuff_torus, Vector3(0.22, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
+	_handcuff_chain_links.clear()
 	var link_mesh := TorusMesh.new()
-	link_mesh.inner_radius = 0.012
-	link_mesh.outer_radius = 0.018
-	link_mesh.rings = 12
+	link_mesh.inner_radius = 0.0055
+	link_mesh.outer_radius = 0.0095
+	link_mesh.rings = 10
 	link_mesh.ring_segments = 6
-	for li in range(7):
-		var lx: float = lerpf(-0.165, 0.165, float(li) / 6.0)
-		var lrot := Vector3(90.0, 0.0, 0.0) if (li % 2 == 0) else Vector3(0.0, 0.0, 0.0)
-		_add_mesh(_handcuff_mesh_root, "ChainLink_%d" % li, link_mesh, Vector3(lx, -0.008, -0.012), lrot, mat_steel)
+	for li in range(3):
+		var link_mi := _add_mesh(_handcuff_mesh_root, "ChainLink_%d" % li, link_mesh, Vector3.ZERO, Vector3.ZERO, mat_cuff_steel)
+		link_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_handcuff_chain_links.append(link_mi)
 
 	# Bright green pulsing [HEDEF SEÇ] indicator for target shooting
 	_target_marker_root = Node3D.new()
@@ -586,9 +616,13 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 
 	match pose:
 		ArmPose.REST:
-			# Forearm angles forward so gloved hand rests cleanly on the round table edge
-			shoulder_rot = Vector3(24.0, -14.0, 6.0)
-			elbow_rot = Vector3(56.0, 12.0, -18.0)
+			if _is_handcuffed:
+				shoulder_rot = Vector3(20.0, -8.0, -4.0)
+				elbow_rot = Vector3(54.0, 4.0, -34.0)
+			else:
+				# Forearm angles forward so gloved hand rests cleanly on the round table edge
+				shoulder_rot = Vector3(24.0, -14.0, 6.0)
+				elbow_rot = Vector3(56.0, 12.0, -18.0)
 			socket_rot = Vector3(-76.0, 0.0, 0.0)
 		ArmPose.HOLD_GUN:
 			# Upper arm lifts forward; forearm bends inward over table for clear cylinder spin
@@ -759,12 +793,85 @@ func set_target_highlight(active: bool, is_locked: bool = false) -> void:
 		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted and not _first_person_hidden
 
 
+func _update_handcuff_chain() -> void:
+	if not _left_wrist_pivot or not _right_wrist_pivot or not _handcuff_mesh_root:
+		return
+	if _handcuff_chain_links.size() < 3:
+		return
+	var p_left: Vector3 = to_local(_left_wrist_pivot.to_global(Vector3(0.042, -0.012, 0.0)))
+	var p_right: Vector3 = to_local(_right_wrist_pivot.to_global(Vector3(-0.042, -0.012, 0.0)))
+	var span: float = p_left.distance_to(p_right)
+	# Strict anti-stretch safety clamp: never render a stretched bar across the table
+	if span > 0.24 or span < 0.015:
+		_handcuff_mesh_root.visible = false
+		return
+	_handcuff_mesh_root.visible = true
+	var dir: Vector3 = (p_right - p_left).normalized()
+	var up_ref: Vector3 = Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.92 else Vector3.FORWARD
+	var z_axis: Vector3 = dir.cross(up_ref).normalized()
+	var y_axis: Vector3 = z_axis.cross(dir).normalized()
+	var chain_basis := Basis(dir, y_axis, z_axis)
+	var t_vals: Array[float] = [0.22, 0.50, 0.78]
+	for i in range(3):
+		var t: float = t_vals[i]
+		var sag: float = 0.009 * (1.0 - pow(2.0 * t - 1.0, 2.0))
+		var link: MeshInstance3D = _handcuff_chain_links[i]
+		link.position = p_left.lerp(p_right, t) - Vector3(0.0, sag, 0.0)
+		link.basis = chain_basis * (Basis(Vector3.RIGHT, PI * 0.5) if (i % 2 == 0) else Basis())
+
+
+func _apply_handcuffed_arm_pose(cuffed: bool, duration: float = 0.24) -> void:
+	if is_eliminated or current_arm_pose != ArmPose.REST:
+		return
+	var l_sh := Vector3(20.0, 8.0, 4.0) if cuffed else Vector3(24.0, 14.0, -6.0)
+	var l_el := Vector3(54.0, -4.0, 34.0) if cuffed else Vector3(56.0, -12.0, 18.0)
+	var r_sh := Vector3(20.0, -8.0, -4.0) if cuffed else Vector3(24.0, -14.0, 6.0)
+	var r_el := Vector3(54.0, 4.0, -34.0) if cuffed else Vector3(56.0, 12.0, -18.0)
+	if _left_arm_tween and _left_arm_tween.is_valid():
+		_left_arm_tween.kill()
+	if _arm_tween and _arm_tween.is_valid():
+		_arm_tween.kill()
+	if duration <= 0.0:
+		if _left_shoulder_pivot:
+			_left_shoulder_pivot.rotation_degrees = l_sh
+		if _left_elbow_pivot:
+			_left_elbow_pivot.rotation_degrees = l_el
+		if _right_shoulder_pivot:
+			_right_shoulder_pivot.rotation_degrees = r_sh
+		if _right_elbow_pivot:
+			_right_elbow_pivot.rotation_degrees = r_el
+		return
+	if _left_shoulder_pivot and _left_elbow_pivot:
+		_left_arm_tween = create_tween()
+		_left_arm_tween.set_parallel(true)
+		_left_arm_tween.tween_property(_left_shoulder_pivot, "rotation_degrees", l_sh, duration) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		_left_arm_tween.tween_property(_left_elbow_pivot, "rotation_degrees", l_el, duration) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	if _right_shoulder_pivot and _right_elbow_pivot:
+		_arm_tween = create_tween()
+		_arm_tween.set_parallel(true)
+		_arm_tween.tween_property(_right_shoulder_pivot, "rotation_degrees", r_sh, duration) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		_arm_tween.tween_property(_right_elbow_pivot, "rotation_degrees", r_el, duration) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+
+
 func set_handcuffed_visual(active: bool) -> void:
+	var was_cuffed: bool = _is_handcuffed
 	_is_handcuffed = active and not is_eliminated
 	if _handcuff_label:
 		_handcuff_label.visible = _is_handcuffed and not _first_person_hidden
-	if _handcuff_mesh_root:
-		_handcuff_mesh_root.visible = _is_handcuffed
+	if _left_cuff_ring:
+		_left_cuff_ring.visible = _is_handcuffed
+	if _right_cuff_ring:
+		_right_cuff_ring.visible = _is_handcuffed
+	if not _is_handcuffed and _handcuff_mesh_root:
+		_handcuff_mesh_root.visible = false
+	if was_cuffed != _is_handcuffed:
+		_apply_handcuffed_arm_pose(_is_handcuffed, 0.24)
+	if _is_handcuffed:
+		_update_handcuff_chain()
 
 
 func play_eliminate_animation() -> void:
@@ -781,11 +888,17 @@ func play_eliminate_animation() -> void:
 		_handcuff_label.visible = false
 	if _handcuff_mesh_root:
 		_handcuff_mesh_root.visible = false
+	if _left_cuff_ring:
+		_left_cuff_ring.visible = false
+	if _right_cuff_ring:
+		_right_cuff_ring.visible = false
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
 	if _arm_tween and _arm_tween.is_valid():
 		_arm_tween.kill()
+	if _left_arm_tween and _left_arm_tween.is_valid():
+		_left_arm_tween.kill()
 	if _elim_tween and _elim_tween.is_valid():
 		_elim_tween.kill()
 
@@ -823,6 +936,8 @@ func reset_pose() -> void:
 		_elim_tween.kill()
 	if _arm_tween and _arm_tween.is_valid():
 		_arm_tween.kill()
+	if _left_arm_tween and _left_arm_tween.is_valid():
+		_left_arm_tween.kill()
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
@@ -832,6 +947,10 @@ func reset_pose() -> void:
 		_handcuff_label.visible = false
 	if _handcuff_mesh_root:
 		_handcuff_mesh_root.visible = false
+	if _left_cuff_ring:
+		_left_cuff_ring.visible = false
+	if _right_cuff_ring:
+		_right_cuff_ring.visible = false
 	if _name_label:
 		_name_label.visible = show_name_tag
 	if _neck_mesh:

@@ -1,0 +1,263 @@
+{
+  "version": "0.5.0-3d-props-upgrade",
+  "license_summary": "CC0-1.0 Public Domain (Poly Haven + custom sculpted GLB props)",
+  "total_assets_mb": 6.02,
+  "models": [
+    {
+      "file": "assets/models/bar_table.glb",
+      "source": "Poly Haven: round_wooden_table_01",
+      "source_url": "https://polyhaven.com/a/round_wooden_table_01",
+      "license": "CC0-1.0",
+      "triangles": 8640,
+      "size_kb": 511.6,
+      "textures": [
+        "1024x1024",
+        "1024x1024",
+        "1024x1024"
+      ],
+      "native_dimensions_m": [
+        1.3993,
+        1.005,
+        1.3993
+      ]
+    },
+    {
+      "file": "assets/models/bar_stool.glb",
+      "source": "Poly Haven: bar_chair_round_01",
+      "source_url": "https://polyhaven.com/a/bar_chair_round_01",
+      "license": "CC0-1.0",
+      "triangles": 14373,
+      "size_kb": 1127.7,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512"
+      ],
+      "native_backrest_axis": "+X (rotate Y -90 deg in scene to face +Z)",
+      "native_seat_top_y_m": 0.64
+    },
+    {
+      "file": "assets/models/bottle_bordeaux.glb",
+      "source": "Poly Haven: wine_bottles_01 (wine_bottles_01_bordeaux)",
+      "source_url": "https://polyhaven.com/a/wine_bottles_01",
+      "license": "CC0-1.0",
+      "triangles": 6520,
+      "size_kb": 283.3,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512"
+      ]
+    },
+    {
+      "file": "assets/models/bottle_burgundy.glb",
+      "source": "Poly Haven: wine_bottles_01 (wine_bottles_01_burgundy)",
+      "source_url": "https://polyhaven.com/a/wine_bottles_01",
+      "license": "CC0-1.0",
+      "triangles": 6408,
+      "size_kb": 259.0,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512"
+      ]
+    },
+    {
+      "file": "assets/models/bottle_alsace.glb",
+      "source": "Poly Haven: wine_bottles_01 (wine_bottles_01_alsace)",
+      "source_url": "https://polyhaven.com/a/wine_bottles_01",
+      "license": "CC0-1.0",
+      "triangles": 7720,
+      "size_kb": 293.1,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512"
+      ]
+    },
+    {
+      "file": "assets/models/pendant_lamp.glb",
+      "source": "Poly Haven: hanging_industrial_lamp",
+      "source_url": "https://polyhaven.com/a/hanging_industrial_lamp",
+      "license": "CC0-1.0",
+      "triangles": 9530,
+      "size_kb": 511.7,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512",
+        "512x512"
+      ],
+      "native_bounds_y_m": [
+        -1.34,
+        0.0153
+      ]
+    },
+    {
+      "file": "assets/models/vintage_lighter.glb",
+      "source": "Poly Haven: vintage_lighter",
+      "source_url": "https://polyhaven.com/a/vintage_lighter",
+      "license": "CC0-1.0",
+      "triangles": 3366,
+      "size_kb": 237.4,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512"
+      ]
+    },
+    {
+      "file": "assets/models/cigarette_pack.glb",
+      "source": "Poly Haven: cigarette_pack",
+      "source_url": "https://polyhaven.com/a/cigarette_pack",
+      "license": "CC0-1.0",
+      "triangles": 11956,
+      "size_kb": 391.7,
+      "textures": [
+        "512x512",
+        "512x512",
+        "512x512"
+      ]
+    },
+    {
+      "file": "assets/models/whiskey_glass.glb",
+      "source": "Custom sculpted procedural glTF 2.0 (embedded Poly Haven CC0 PBR maps)",
+      "source_url": "https://polyhaven.com/a/brown_leather",
+      "license": "CC0-1.0",
+      "triangles": 2504,
+      "size_kb": 346.4,
+      "textures": [
+        "2 embedded CC0 PBR map(s)"
+      ],
+      "dimensions_m": [
+        0.104,
+        0.095,
+        0.104
+      ]
+    },
+    {
+      "file": "assets/models/ashtray_cigar.glb",
+      "source": "Custom sculpted procedural glTF 2.0 (embedded Poly Haven CC0 PBR maps)",
+      "source_url": "https://polyhaven.com/a/brown_leather",
+      "license": "CC0-1.0",
+      "triangles": 1664,
+      "size_kb": 271.1,
+      "textures": [
+        "3 embedded CC0 PBR map(s)"
+      ],
+      "dimensions_m": [
+        0.175,
+        0.044,
+        0.175
+      ],
+      "cigar_ember_tip_local": [
+        -0.0019,
+        0.0212,
+        -0.0503
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "prefix": "brick_wall",
+      "source": "Poly Haven: brick_wall_001",
+      "source_url": "https://polyhaven.com/a/brick_wall_001",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/bar/brick_wall_diff.jpg",
+        "assets/textures/bar/brick_wall_nor.jpg",
+        "assets/textures/bar/brick_wall_rough.jpg"
+      ],
+      "resolution": "1024x1024",
+      "total_kb": 576.9
+    },
+    {
+      "prefix": "wood_panel",
+      "source": "Poly Haven: plank_flooring_04",
+      "source_url": "https://polyhaven.com/a/plank_flooring_04",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/bar/wood_panel_diff.jpg",
+        "assets/textures/bar/wood_panel_nor.jpg",
+        "assets/textures/bar/wood_panel_rough.jpg"
+      ],
+      "resolution": "1024x1024",
+      "total_kb": 319.0
+    },
+    {
+      "prefix": "parquet_floor",
+      "source": "Poly Haven: herringbone_parquet",
+      "source_url": "https://polyhaven.com/a/herringbone_parquet",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/bar/parquet_floor_diff.jpg",
+        "assets/textures/bar/parquet_floor_nor.jpg",
+        "assets/textures/bar/parquet_floor_rough.jpg"
+      ],
+      "resolution": "1024x1024",
+      "total_kb": 304.0
+    },
+    {
+      "prefix": "dark_wood",
+      "source": "Poly Haven: dark_wood",
+      "source_url": "https://polyhaven.com/a/dark_wood",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/bar/dark_wood_diff.jpg",
+        "assets/textures/bar/dark_wood_nor.jpg",
+        "assets/textures/bar/dark_wood_rough.jpg"
+      ],
+      "resolution": "1024x1024",
+      "total_kb": 344.9
+    },
+    {
+      "prefix": "leather",
+      "source": "Poly Haven: brown_leather",
+      "source_url": "https://polyhaven.com/a/brown_leather",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/bar/leather_diff.jpg",
+        "assets/textures/bar/leather_nor.jpg",
+        "assets/textures/bar/leather_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 185.8
+    },
+    {
+      "prefix": "gunmetal",
+      "source": "Poly Haven: metal_plate_02",
+      "source_url": "https://polyhaven.com/a/metal_plate_02",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/revolver/gunmetal_diff.jpg",
+        "assets/textures/revolver/gunmetal_nor.jpg",
+        "assets/textures/revolver/gunmetal_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 120.9
+    },
+    {
+      "prefix": "walnut",
+      "source": "Poly Haven: dark_wood",
+      "source_url": "https://polyhaven.com/a/dark_wood",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/revolver/walnut_diff.jpg",
+        "assets/textures/revolver/walnut_nor.jpg",
+        "assets/textures/revolver/walnut_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 79.0
+    }
+  ]
+}

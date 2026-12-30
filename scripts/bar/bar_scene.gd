@@ -4,6 +4,33 @@ class_name BarScene
 const REVOLVER_SCENE: PackedScene = preload("res://scenes/props/revolver.tscn")
 const CHARACTER_SCENE: PackedScene = preload("res://scenes/characters/noir_character.tscn")
 
+const MODEL_BAR_TABLE: PackedScene = preload("res://assets/models/bar_table.glb")
+const MODEL_BAR_STOOL: PackedScene = preload("res://assets/models/bar_stool.glb")
+const MODEL_BOTTLE_BORDEAUX: PackedScene = preload("res://assets/models/bottle_bordeaux.glb")
+const MODEL_BOTTLE_BURGUNDY: PackedScene = preload("res://assets/models/bottle_burgundy.glb")
+const MODEL_BOTTLE_ALSACE: PackedScene = preload("res://assets/models/bottle_alsace.glb")
+const MODEL_PENDANT_LAMP: PackedScene = preload("res://assets/models/pendant_lamp.glb")
+const MODEL_WHISKEY_GLASS: PackedScene = preload("res://assets/models/whiskey_glass.glb")
+const MODEL_ASHTRAY_CIGAR: PackedScene = preload("res://assets/models/ashtray_cigar.glb")
+const MODEL_VINTAGE_LIGHTER: PackedScene = preload("res://assets/models/vintage_lighter.glb")
+const MODEL_CIGARETTE_PACK: PackedScene = preload("res://assets/models/cigarette_pack.glb")
+
+const TEX_BRICK_DIFF: Texture2D = preload("res://assets/textures/bar/brick_wall_diff.jpg")
+const TEX_BRICK_NOR: Texture2D = preload("res://assets/textures/bar/brick_wall_nor.jpg")
+const TEX_BRICK_ROUGH: Texture2D = preload("res://assets/textures/bar/brick_wall_rough.jpg")
+const TEX_PANEL_DIFF: Texture2D = preload("res://assets/textures/bar/wood_panel_diff.jpg")
+const TEX_PANEL_NOR: Texture2D = preload("res://assets/textures/bar/wood_panel_nor.jpg")
+const TEX_PANEL_ROUGH: Texture2D = preload("res://assets/textures/bar/wood_panel_rough.jpg")
+const TEX_PARQUET_DIFF: Texture2D = preload("res://assets/textures/bar/parquet_floor_diff.jpg")
+const TEX_PARQUET_NOR: Texture2D = preload("res://assets/textures/bar/parquet_floor_nor.jpg")
+const TEX_PARQUET_ROUGH: Texture2D = preload("res://assets/textures/bar/parquet_floor_rough.jpg")
+const TEX_WOOD_DIFF: Texture2D = preload("res://assets/textures/bar/dark_wood_diff.jpg")
+const TEX_WOOD_NOR: Texture2D = preload("res://assets/textures/bar/dark_wood_nor.jpg")
+const TEX_WOOD_ROUGH: Texture2D = preload("res://assets/textures/bar/dark_wood_rough.jpg")
+const TEX_LEATHER_DIFF: Texture2D = preload("res://assets/textures/bar/leather_diff.jpg")
+const TEX_LEATHER_NOR: Texture2D = preload("res://assets/textures/bar/leather_nor.jpg")
+const TEX_LEATHER_ROUGH: Texture2D = preload("res://assets/textures/bar/leather_rough.jpg")
+
 const TABLE_RADIUS: float = 0.88
 const TABLE_TOP_Y: float = 0.82
 const SEAT_RING_RADIUS: float = 1.22
@@ -35,6 +62,7 @@ var _time: float = 0.0
 
 var _mat_dark_wood: StandardMaterial3D
 var _mat_wall_wood: StandardMaterial3D
+var _mat_brick_wall: StandardMaterial3D
 var _mat_floor_wood: StandardMaterial3D
 var _mat_felt: StandardMaterial3D
 var _mat_brass: StandardMaterial3D
@@ -43,6 +71,7 @@ var _mat_leather: StandardMaterial3D
 var _mat_glass: StandardMaterial3D
 var _mat_whiskey: StandardMaterial3D
 var _mat_neon_red: StandardMaterial3D
+var _mat_shelf_glow: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -90,22 +119,60 @@ func _make_wood_tex(base_a: Color, base_b: Color, freq: float) -> NoiseTexture2D
 	return tex
 
 
+func _make_pbr_mat(diff: Texture2D, nor: Texture2D, rough: Texture2D, tint: Color, uv_scale: Vector3, rough_val: float, normal_scale: float, metallic_val: float = 0.02) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = tint
+	mat.albedo_texture = diff
+	mat.roughness = rough_val
+	mat.roughness_texture = rough
+	mat.metallic = metallic_val
+	mat.normal_enabled = true
+	mat.normal_texture = nor
+	mat.normal_scale = normal_scale
+	mat.uv1_scale = uv_scale
+	return mat
+
+
+func _set_branch_shadow_casting(node: Node, cast_shadow: bool) -> void:
+	if node is MeshInstance3D:
+		(node as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for child in node.get_children():
+		_set_branch_shadow_casting(child, cast_shadow)
+
+
+func _compute_branch_aabb_rec(node: Node, acc_xf: Transform3D, result: Dictionary) -> void:
+	var cur_xf: Transform3D = acc_xf
+	if node is Node3D:
+		cur_xf = acc_xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			var local_box: AABB = mi.get_aabb()
+			for ix in range(2):
+				for iy in range(2):
+					for iz in range(2):
+						var corner := local_box.position + Vector3(local_box.size.x * ix, local_box.size.y * iy, local_box.size.z * iz)
+						var p: Vector3 = cur_xf * corner
+						if not result["has_any"]:
+							result["box"] = AABB(p, Vector3.ZERO)
+							result["has_any"] = true
+						else:
+							result["box"] = (result["box"] as AABB).expand(p)
+	for child in node.get_children():
+		_compute_branch_aabb_rec(child, cur_xf, result)
+
+
+func _compute_branch_aabb(node: Node3D) -> AABB:
+	var result: Dictionary = {"has_any": false, "box": AABB()}
+	_compute_branch_aabb_rec(node, Transform3D.IDENTITY, result)
+	return result["box"] as AABB
+
+
 func _create_materials() -> void:
-	_mat_dark_wood = StandardMaterial3D.new()
-	_mat_dark_wood.albedo_texture = _make_wood_tex(Color(0.14, 0.08, 0.048), Color(0.22, 0.125, 0.072), 0.05)
-	_mat_dark_wood.roughness = 0.52
-	_mat_dark_wood.metallic = 0.04
-
-	_mat_wall_wood = StandardMaterial3D.new()
-	_mat_wall_wood.albedo_texture = _make_wood_tex(Color(0.085, 0.052, 0.036), Color(0.12, 0.075, 0.052), 0.04)
-	_mat_wall_wood.roughness = 0.78
-	_mat_wall_wood.metallic = 0.02
-
-	_mat_floor_wood = StandardMaterial3D.new()
-	_mat_floor_wood.albedo_texture = _make_wood_tex(Color(0.07, 0.045, 0.032), Color(0.105, 0.068, 0.048), 0.07)
-	_mat_floor_wood.roughness = 0.68
-	_mat_floor_wood.metallic = 0.03
-	_mat_floor_wood.uv1_scale = Vector3(5.0, 5.0, 5.0)
+	_mat_dark_wood = _make_pbr_mat(TEX_WOOD_DIFF, TEX_WOOD_NOR, TEX_WOOD_ROUGH, Color(0.64, 0.50, 0.40), Vector3(2.0, 2.0, 1.0), 0.46, 0.45, 0.04)
+	_mat_wall_wood = _make_pbr_mat(TEX_PANEL_DIFF, TEX_PANEL_NOR, TEX_PANEL_ROUGH, Color(0.58, 0.46, 0.38), Vector3(4.2, 1.4, 1.0), 0.72, 0.65, 0.02)
+	_mat_brick_wall = _make_pbr_mat(TEX_BRICK_DIFF, TEX_BRICK_NOR, TEX_BRICK_ROUGH, Color(0.62, 0.54, 0.48), Vector3(3.4, 1.5, 1.0), 0.88, 0.85, 0.0)
+	_mat_floor_wood = _make_pbr_mat(TEX_PARQUET_DIFF, TEX_PARQUET_NOR, TEX_PARQUET_ROUGH, Color(0.36, 0.27, 0.20), Vector3(4.5, 4.5, 1.0), 0.62, 0.55, 0.03)
 
 	_mat_felt = StandardMaterial3D.new()
 	_mat_felt.albedo_color = Color(0.17, 0.055, 0.055)
@@ -122,10 +189,7 @@ func _create_materials() -> void:
 	_mat_dark_metal.metallic = 0.82
 	_mat_dark_metal.roughness = 0.36
 
-	_mat_leather = StandardMaterial3D.new()
-	_mat_leather.albedo_color = Color(0.18, 0.075, 0.055)
-	_mat_leather.roughness = 0.54
-	_mat_leather.metallic = 0.05
+	_mat_leather = _make_pbr_mat(TEX_LEATHER_DIFF, TEX_LEATHER_NOR, TEX_LEATHER_ROUGH, Color(0.58, 0.38, 0.30), Vector3(1.5, 1.5, 1.0), 0.52, 0.55, 0.05)
 
 	# Crystal-clear low-opacity whiskey glass (no milky white glow!)
 	_mat_glass = StandardMaterial3D.new()
@@ -148,6 +212,13 @@ func _create_materials() -> void:
 	_mat_neon_red.emission = Color(1.0, 0.25, 0.12)
 	_mat_neon_red.emission_energy_multiplier = 3.0
 	_mat_neon_red.roughness = 0.2
+
+	_mat_shelf_glow = StandardMaterial3D.new()
+	_mat_shelf_glow.albedo_color = Color(1.0, 0.78, 0.44)
+	_mat_shelf_glow.emission_enabled = true
+	_mat_shelf_glow.emission = Color(1.0, 0.72, 0.34)
+	_mat_shelf_glow.emission_energy_multiplier = 2.1
+	_mat_shelf_glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 
 func _setup_environment() -> void:
@@ -235,14 +306,27 @@ func _build_room_architecture() -> void:
 	for i in range(-2, 3):
 		_add_box(room, "CeilingBeam_%d" % (i + 2), Vector3(9.0, 0.16, 0.18), Vector3(0.0, 3.30, float(i) * 1.8), Vector3.ZERO, _mat_dark_wood, false)
 
-	_add_box(room, "WallBack", Vector3(9.2, 3.5, 0.18), Vector3(0.0, 1.72, -4.5), Vector3.ZERO, _mat_wall_wood, false)
-	_add_box(room, "WallFront", Vector3(9.2, 3.5, 0.18), Vector3(0.0, 1.72, 4.5), Vector3.ZERO, _mat_wall_wood, false)
-	_add_box(room, "WallLeft", Vector3(0.18, 3.5, 9.2), Vector3(-4.5, 1.72, 0.0), Vector3.ZERO, _mat_wall_wood, false)
-	_add_box(room, "WallRight", Vector3(0.18, 3.5, 9.2), Vector3(4.5, 1.72, 0.0), Vector3.ZERO, _mat_wall_wood, false)
+	# Upper walls use textured dark noir brick PBR maps
+	_add_box(room, "WallBack", Vector3(9.2, 3.5, 0.18), Vector3(0.0, 1.72, -4.5), Vector3.ZERO, _mat_brick_wall, false)
+	_add_box(room, "WallFront", Vector3(9.2, 3.5, 0.18), Vector3(0.0, 1.72, 4.5), Vector3.ZERO, _mat_brick_wall, false)
+	_add_box(room, "WallLeft", Vector3(0.18, 3.5, 9.2), Vector3(-4.5, 1.72, 0.0), Vector3.ZERO, _mat_brick_wall, false)
+	_add_box(room, "WallRight", Vector3(0.18, 3.5, 9.2), Vector3(4.5, 1.72, 0.0), Vector3.ZERO, _mat_brick_wall, false)
+
+	# Dark vertical mahogany wood wainscot paneling + dado rail + baseboard on all 4 walls
+	_add_box(room, "WainscotBack", Vector3(8.9, 1.12, 0.02), Vector3(0.0, 0.56, -4.395), Vector3.ZERO, _mat_wall_wood, false)
+	_add_box(room, "WainscotFront", Vector3(8.9, 1.12, 0.02), Vector3(0.0, 0.56, 4.395), Vector3.ZERO, _mat_wall_wood, false)
+	_add_box(room, "WainscotLeft", Vector3(0.02, 1.12, 8.9), Vector3(-4.395, 0.56, 0.0), Vector3.ZERO, _mat_wall_wood, false)
+	_add_box(room, "WainscotRight", Vector3(0.02, 1.12, 8.9), Vector3(4.395, 0.56, 0.0), Vector3.ZERO, _mat_wall_wood, false)
+
+	_add_box(room, "DadoRailBack", Vector3(8.9, 0.08, 0.05), Vector3(0.0, 1.15, -4.38), Vector3.ZERO, _mat_dark_wood, false)
+	_add_box(room, "DadoRailFront", Vector3(8.9, 0.08, 0.05), Vector3(0.0, 1.15, 4.38), Vector3.ZERO, _mat_dark_wood, false)
+	_add_box(room, "BaseboardBack", Vector3(8.9, 0.12, 0.05), Vector3(0.0, 0.06, -4.38), Vector3.ZERO, _mat_dark_wood, false)
+	_add_box(room, "BaseboardFront", Vector3(8.9, 0.12, 0.05), Vector3(0.0, 0.06, 4.38), Vector3.ZERO, _mat_dark_wood, false)
 
 	for side in [-1.0, 1.0]:
-		var x_pos: float = side * 4.38
+		var x_pos: float = side * 4.375
 		_add_box(room, "DadoRail_%s" % ("R" if side > 0.0 else "L"), Vector3(0.06, 0.09, 8.8), Vector3(x_pos, 1.15, 0.0), Vector3.ZERO, _mat_dark_wood, false)
+		_add_box(room, "Baseboard_%s" % ("R" if side > 0.0 else "L"), Vector3(0.06, 0.12, 8.8), Vector3(x_pos, 0.06, 0.0), Vector3.ZERO, _mat_dark_wood, false)
 		for p in range(-3, 4):
 			_add_box(room, "WallPilaster_%s_%d" % [("R" if side > 0.0 else "L"), p + 3], Vector3(0.08, 3.4, 0.16), Vector3(x_pos, 1.70, float(p) * 1.3), Vector3.ZERO, _mat_dark_wood, false)
 
@@ -254,40 +338,66 @@ func _build_back_bar_and_shelves() -> void:
 
 	_add_box(bar_root, "CounterBody", Vector3(5.6, 1.06, 0.72), Vector3(0.0, 0.53, -3.25), Vector3.ZERO, _mat_dark_wood, false)
 	_add_box(bar_root, "CounterTop", Vector3(5.85, 0.07, 0.86), Vector3(0.0, 1.09, -3.25), Vector3.ZERO, _mat_dark_wood, false)
+	_add_box(bar_root, "CounterLeatherRail", Vector3(5.85, 0.042, 0.10), Vector3(0.0, 1.125, -2.83), Vector3.ZERO, _mat_leather, false)
 	_add_cyl(bar_root, "BrassFootRail", 0.022, 0.022, 5.5, 10, Vector3(0.0, 0.18, -2.80), Vector3(0.0, 0.0, 90.0), _mat_brass, false)
 
 	for i in range(-2, 3):
 		_add_box(bar_root, "CounterPanel_%d" % (i + 2), Vector3(0.92, 0.74, 0.04), Vector3(float(i) * 1.08, 0.54, -2.88), Vector3.ZERO, _mat_wall_wood, false)
 
+	# Recessed wood-paneled back-bar shelving unit behind neon sign & bottles
+	_add_box(bar_root, "BackShelfPanel", Vector3(4.96, 1.56, 0.02), Vector3(0.0, 1.84, -4.395), Vector3.ZERO, _mat_wall_wood, false)
+	_add_box(bar_root, "BackShelfCrown", Vector3(5.12, 0.10, 0.42), Vector3(0.0, 2.66, -4.22), Vector3.ZERO, _mat_dark_wood, false)
+	for dx in [-2.42, -0.86, 0.86, 2.42]:
+		_add_box(bar_root, "ShelfDivider_%d" % int(round(dx * 10.0)), Vector3(0.09, 1.54, 0.36), Vector3(dx, 1.86, -4.22), Vector3.ZERO, _mat_dark_wood, false)
+
+	# Single soft non-shadow warm accent light to catch glossy bottle glass
+	var shelf_glow := OmniLight3D.new()
+	shelf_glow.name = "BackBarShelfGlow"
+	shelf_glow.light_color = Color(1.0, 0.76, 0.42)
+	shelf_glow.light_energy = 0.65
+	shelf_glow.omni_range = 4.6
+	shelf_glow.omni_attenuation = 1.4
+	shelf_glow.shadow_enabled = false
+	shelf_glow.position = Vector3(0.0, 1.72, -3.72)
+	bar_root.add_child(shelf_glow)
+
 	var shelf_heights: Array[float] = [1.32, 1.78, 2.22]
-	var bottle_colors: Array[Color] = [
-		Color(0.55, 0.24, 0.05),
-		Color(0.10, 0.36, 0.16),
-		Color(0.48, 0.08, 0.10),
-		Color(0.75, 0.48, 0.12),
-		Color(0.14, 0.12, 0.10),
+	var bottle_scenes: Array[PackedScene] = [
+		MODEL_BOTTLE_BORDEAUX,
+		MODEL_BOTTLE_BURGUNDY,
+		MODEL_BOTTLE_ALSACE,
 	]
-	var bottle_mats: Array[StandardMaterial3D] = []
-	for col in bottle_colors:
-		var bm := StandardMaterial3D.new()
-		bm.albedo_color = col
-		bm.roughness = 0.14
-		bm.metallic = 0.12
-		bottle_mats.append(bm)
 
 	for s_idx in range(shelf_heights.size()):
 		var sy: float = shelf_heights[s_idx]
-		_add_box(bar_root, "BottleShelf_%d" % s_idx, Vector3(4.8, 0.05, 0.34), Vector3(0.0, sy, -4.24), Vector3.ZERO, _mat_dark_wood, false)
+		_add_box(bar_root, "BottleShelf_%d" % s_idx, Vector3(4.92, 0.05, 0.36), Vector3(0.0, sy, -4.22), Vector3.ZERO, _mat_dark_wood, false)
+		_add_box(bar_root, "ShelfLightStrip_%d" % s_idx, Vector3(4.60, 0.012, 0.018), Vector3(0.0, sy - 0.032, -4.32), Vector3.ZERO, _mat_shelf_glow, false)
 		for b in range(-7, 8):
 			if s_idx == 2 and abs(b) <= 3:
 				continue
 			if (b + s_idx * 3) % 4 == 0:
 				continue
-			var bx: float = float(b) * 0.29 + sin(float(b * 7 + s_idx)) * 0.03
-			var bh: float = 0.24 + float((abs(b) + s_idx) % 3) * 0.045
-			var mat_b: StandardMaterial3D = bottle_mats[(abs(b) + s_idx) % bottle_mats.size()]
-			_add_cyl(bar_root, "Bottle_%d_%d" % [s_idx, b + 7], 0.036, 0.040, bh, 10, Vector3(bx, sy + 0.025 + bh * 0.5, -4.22), Vector3.ZERO, mat_b, false)
-			_add_cyl(bar_root, "BottleNeck_%d_%d" % [s_idx, b + 7], 0.013, 0.016, 0.075, 8, Vector3(bx, sy + 0.025 + bh + 0.035, -4.22), Vector3.ZERO, mat_b, false)
+			# Keep clear of vertical dividers at x = ±0.86, ±2.42
+			var bx: float = float(b) * 0.29 + sin(float(b * 7 + s_idx)) * 0.02
+			if absf(absf(bx) - 0.86) < 0.095 or absf(absf(bx) - 2.42) < 0.095:
+				continue
+			var b_scene: PackedScene = bottle_scenes[(abs(b) + s_idx) % bottle_scenes.size()]
+			var bottle := b_scene.instantiate() as Node3D
+			bottle.name = "Bottle_%d_%d" % [s_idx, b + 7]
+			var s_factor: float = 0.94 + float((abs(b) + s_idx) % 3) * 0.05
+			bottle.scale = Vector3.ONE * s_factor
+			bottle.position = Vector3(bx, sy + 0.025, -4.18 + cos(float(b * 3 + s_idx)) * 0.025)
+			bottle.rotation_degrees = Vector3(0.0, float((b * 47 + s_idx * 23) % 90) - 45.0, 0.0)
+			_set_branch_shadow_casting(bottle, false)
+			bar_root.add_child(bottle)
+
+	# Vintage cigarette pack resting on the back bar counter
+	var cig_pack := MODEL_CIGARETTE_PACK.instantiate() as Node3D
+	cig_pack.name = "CounterCigarettePack"
+	cig_pack.position = Vector3(1.45, 1.125, -3.10)
+	cig_pack.rotation_degrees = Vector3(0.0, -28.0, 0.0)
+	_set_branch_shadow_casting(cig_pack, false)
+	bar_root.add_child(cig_pack)
 
 
 func _build_neon_sign() -> void:
@@ -329,19 +439,27 @@ func _build_center_table_and_props() -> void:
 	add_child(table_root)
 	_table_root = table_root
 
-	_add_cyl(table_root, "TableTopWood", TABLE_RADIUS, TABLE_RADIUS * 0.98, 0.065, 40, Vector3(0.0, TABLE_TOP_Y - 0.0325, 0.0), Vector3.ZERO, _mat_dark_wood, true)
-	_add_cyl(table_root, "BrassInlayRing", 0.74, 0.74, 0.004, 40, Vector3(0.0, TABLE_TOP_Y + 0.001, 0.0), Vector3.ZERO, _mat_brass, false)
-	_add_cyl(table_root, "CenterFeltMat", 0.715, 0.715, 0.006, 40, Vector3(0.0, TABLE_TOP_Y + 0.002, 0.0), Vector3.ZERO, _mat_felt, false)
+	# Verified CC0 round mahogany pub table fitted precisely to TABLE_RADIUS=0.88 & TABLE_TOP_Y=0.82
+	var table_model := MODEL_BAR_TABLE.instantiate() as Node3D
+	table_model.name = "BarTableGLB"
+	var tb_box: AABB = _compute_branch_aabb(table_model)
+	if tb_box.size.x > 0.01 and tb_box.size.y > 0.01 and tb_box.size.z > 0.01:
+		var sx: float = (TABLE_RADIUS * 2.0) / tb_box.size.x
+		var sy: float = TABLE_TOP_Y / tb_box.size.y
+		var sz: float = (TABLE_RADIUS * 2.0) / tb_box.size.z
+		table_model.scale = Vector3(sx, sy, sz)
+		var center: Vector3 = tb_box.position + tb_box.size * 0.5
+		table_model.position = Vector3(-center.x * sx, -tb_box.position.y * sy, -center.z * sz)
+	_set_branch_shadow_casting(table_model, true)
+	table_root.add_child(table_model)
 
-	_add_cyl(table_root, "PedestalUpper", 0.14, 0.11, 0.34, 18, Vector3(0.0, 0.58, 0.0), Vector3.ZERO, _mat_dark_wood, true)
-	_add_cyl(table_root, "PedestalLower", 0.13, 0.22, 0.42, 18, Vector3(0.0, 0.22, 0.0), Vector3.ZERO, _mat_dark_wood, true)
-	for i in range(4):
-		var ang: float = float(i) * PI * 0.5
-		_add_box(table_root, "TableFoot_%d" % i, Vector3(0.11, 0.09, 0.54), Vector3(sin(ang) * 0.26, 0.045, cos(ang) * 0.26), Vector3(0.0, rad_to_deg(ang), 0.0), _mat_dark_wood, true)
+	# Flush Noir casino tabletop felt & brass inlay resting cleanly on top of polished table
+	_add_cyl(table_root, "BrassInlayRing", 0.74, 0.74, 0.003, 40, Vector3(0.0, TABLE_TOP_Y + 0.0015, 0.0), Vector3.ZERO, _mat_brass, false)
+	_add_cyl(table_root, "CenterFeltMat", 0.715, 0.715, 0.005, 40, Vector3(0.0, TABLE_TOP_Y + 0.0025, 0.0), Vector3.ZERO, _mat_felt, false)
 
-	# Flat leather & brass center mat (zero clipping with the revolver!)
-	_add_cyl(table_root, "RevolverCenterMat", 0.21, 0.22, 0.005, 28, Vector3(0.0, TABLE_TOP_Y + 0.007, 0.0), Vector3.ZERO, _mat_leather, false)
-	_add_cyl(table_root, "RevolverCenterRim", 0.224, 0.224, 0.003, 28, Vector3(0.0, TABLE_TOP_Y + 0.006, 0.0), Vector3.ZERO, _mat_brass, false)
+	# Flat PBR leather & brass center mat (zero clipping with the revolver!)
+	_add_cyl(table_root, "RevolverCenterMat", 0.21, 0.22, 0.004, 28, Vector3(0.0, TABLE_TOP_Y + 0.0065, 0.0), Vector3.ZERO, _mat_leather, false)
+	_add_cyl(table_root, "RevolverCenterRim", 0.224, 0.224, 0.0025, 28, Vector3(0.0, TABLE_TOP_Y + 0.0055, 0.0), Vector3.ZERO, _mat_brass, false)
 
 	# Anchor: Revolver resting cleanly on its side on the center felt mat (ZERO clipping)
 	_table_gun_rest = Node3D.new()
@@ -390,10 +508,18 @@ func _build_center_table_and_props() -> void:
 	player_gun_fill.position = Vector3(-0.22, 1.48, 1.24)
 	table_root.add_child(player_gun_fill)
 
-	# Table Props
+	# Table Props (3D GLB)
 	_build_ashtray(table_root, Vector3(-0.38, TABLE_TOP_Y + 0.005, 0.22))
 	_build_whiskey_glass(table_root, "WhiskeyGlass_1", Vector3(0.42, TABLE_TOP_Y + 0.005, -0.14))
 	_build_whiskey_glass(table_root, "WhiskeyGlass_2", Vector3(-0.34, TABLE_TOP_Y + 0.005, -0.34))
+
+	# Vintage brass flip lighter resting flat beside the ashtray
+	var lighter := MODEL_VINTAGE_LIGHTER.instantiate() as Node3D
+	lighter.name = "VintageLighter"
+	lighter.position = Vector3(-0.265, TABLE_TOP_Y + 0.012, 0.285)
+	lighter.rotation_degrees = Vector3(-90.0, 28.0, 0.0)
+	_set_branch_shadow_casting(lighter, false)
+	table_root.add_child(lighter)
 
 
 func _build_ashtray(parent: Node3D, pos: Vector3) -> void:
@@ -402,40 +528,60 @@ func _build_ashtray(parent: Node3D, pos: Vector3) -> void:
 	ash_root.position = pos
 	parent.add_child(ash_root)
 
-	var mat_ceramic := StandardMaterial3D.new()
-	mat_ceramic.albedo_color = Color(0.16, 0.14, 0.13)
-	mat_ceramic.roughness = 0.25
-	mat_ceramic.metallic = 0.18
+	var ash_model := MODEL_ASHTRAY_CIGAR.instantiate() as Node3D
+	ash_model.name = "AshtrayCigarGLB"
+	_set_branch_shadow_casting(ash_model, false)
+	ash_root.add_child(ash_model)
 
-	var mat_ash := StandardMaterial3D.new()
-	mat_ash.albedo_color = Color(0.28, 0.27, 0.26)
-	mat_ash.roughness = 0.95
+	# Subtle rising cigar smoke anchored directly at the glowing Havana cigar ember tip
+	var smoke := GPUParticles3D.new()
+	smoke.name = "AshtraySmoke"
+	smoke.position = Vector3(-0.0019, 0.025, -0.0503)
+	smoke.amount = 16
+	smoke.lifetime = 3.2
+	smoke.preprocess = 1.6
+	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	var mat_paper := StandardMaterial3D.new()
-	mat_paper.albedo_color = Color(0.86, 0.84, 0.80)
-	mat_paper.roughness = 0.85
+	var proc := ParticleProcessMaterial.new()
+	proc.direction = Vector3(0.08, 1.0, -0.04)
+	proc.spread = 16.0
+	proc.gravity = Vector3(0.015, 0.085, -0.008)
+	proc.initial_velocity_min = 0.045
+	proc.initial_velocity_max = 0.085
+	proc.damping_min = 0.08
+	proc.damping_max = 0.16
+	proc.scale_min = 0.55
+	proc.scale_max = 1.85
+	proc.color = Color(0.76, 0.74, 0.70, 0.30)
+	smoke.process_material = proc
 
-	var mat_filter := StandardMaterial3D.new()
-	mat_filter.albedo_color = Color(0.76, 0.48, 0.22)
-	mat_filter.roughness = 0.80
+	var grad_tex := GradientTexture2D.new()
+	grad_tex.width = 32
+	grad_tex.height = 32
+	grad_tex.fill = GradientTexture2D.FILL_RADIAL
+	grad_tex.fill_from = Vector2(0.5, 0.5)
+	grad_tex.fill_to = Vector2(0.5, 0.0)
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	grad.colors = PackedColorArray([
+		Color(0.84, 0.82, 0.78, 0.58),
+		Color(0.70, 0.68, 0.66, 0.24),
+		Color(0.58, 0.56, 0.54, 0.0),
+	])
+	grad_tex.gradient = grad
 
-	var mat_ember := StandardMaterial3D.new()
-	mat_ember.albedo_color = Color(1.0, 0.35, 0.06)
-	mat_ember.emission_enabled = true
-	mat_ember.emission = Color(1.0, 0.28, 0.04)
-	mat_ember.emission_energy_multiplier = 3.2
+	var smoke_mat := StandardMaterial3D.new()
+	smoke_mat.albedo_texture = grad_tex
+	smoke_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smoke_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smoke_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	smoke_mat.vertex_color_use_as_albedo = true
 
-	_add_cyl(ash_root, "AshtrayOuter", 0.078, 0.068, 0.028, 8, Vector3(0.0, 0.014, 0.0), Vector3.ZERO, mat_ceramic, true)
-	_add_cyl(ash_root, "AshtrayBed", 0.060, 0.056, 0.012, 8, Vector3(0.0, 0.023, 0.0), Vector3.ZERO, mat_ash, false)
-
-	var cig := Node3D.new()
-	cig.name = "Cigarette"
-	cig.position = Vector3(0.01, 0.032, 0.02)
-	cig.rotation_degrees = Vector3(8.0, 32.0, 0.0)
-	ash_root.add_child(cig)
-	_add_cyl(cig, "CigFilter", 0.0045, 0.0045, 0.022, 8, Vector3(0.0, 0.0, 0.030), Vector3(90.0, 0.0, 0.0), mat_filter, false)
-	_add_cyl(cig, "CigPaper", 0.0044, 0.0044, 0.044, 8, Vector3(0.0, 0.0, -0.002), Vector3(90.0, 0.0, 0.0), mat_paper, false)
-	_add_cyl(cig, "CigEmber", 0.0042, 0.0044, 0.006, 8, Vector3(0.0, 0.0, -0.027), Vector3(90.0, 0.0, 0.0), mat_ember, false)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.048, 0.048)
+	quad.material = smoke_mat
+	smoke.draw_pass_1 = quad
+	ash_root.add_child(smoke)
 
 
 func _build_whiskey_glass(parent: Node3D, node_name: String, pos: Vector3) -> void:
@@ -444,42 +590,10 @@ func _build_whiskey_glass(parent: Node3D, node_name: String, pos: Vector3) -> vo
 	glass_root.position = pos
 	parent.add_child(glass_root)
 
-	# Dark cork coaster
-	_add_cyl(glass_root, "Coaster", 0.052, 0.052, 0.004, 16, Vector3(0.0, 0.002, 0.0), Vector3.ZERO, _mat_dark_wood, false)
-
-	# Heavy crystal glass bottom disc
-	var base_mat := StandardMaterial3D.new()
-	base_mat.albedo_color = Color(0.45, 0.50, 0.54, 0.28)
-	base_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	base_mat.roughness = 0.06
-	_add_cyl(glass_root, "GlassHeavyBase", 0.036, 0.035, 0.015, 16, Vector3(0.0, 0.011, 0.0), Vector3.ZERO, base_mat, false)
-
-	# Rich amber whiskey liquid (clearly visible through clear glass wall)
-	_add_cyl(glass_root, "WhiskeyLiquid", 0.034, 0.032, 0.038, 16, Vector3(0.0, 0.036, 0.0), Vector3.ZERO, _mat_whiskey, false)
-
-	# Subtle translucent ice cube floating in whiskey
-	var ice_mat := StandardMaterial3D.new()
-	ice_mat.albedo_color = Color(0.76, 0.82, 0.88, 0.28)
-	ice_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	ice_mat.roughness = 0.08
-	_add_box(glass_root, "IceCube", Vector3(0.020, 0.018, 0.020), Vector3(0.006, 0.044, -0.004), Vector3(14.0, 28.0, -10.0), ice_mat, false)
-
-	# Outer crystal rocks-glass wall (no shadow, low opacity so it never turns white)
-	_add_cyl(glass_root, "GlassWall", 0.039, 0.036, 0.086, 18, Vector3(0.0, 0.047, 0.0), Vector3.ZERO, _mat_glass, false)
-
-	# Thin polished top rim ring
-	var rim := MeshInstance3D.new()
-	rim.name = "GlassRim"
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.0365
-	torus.outer_radius = 0.0395
-	torus.rings = 18
-	torus.ring_segments = 6
-	rim.mesh = torus
-	rim.material_override = base_mat
-	rim.position = Vector3(0.0, 0.090, 0.0)
-	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	glass_root.add_child(rim)
+	var glass_model := MODEL_WHISKEY_GLASS.instantiate() as Node3D
+	glass_model.name = "WhiskeyGlassGLB"
+	_set_branch_shadow_casting(glass_model, false)
+	glass_root.add_child(glass_model)
 
 
 func _get_offline_bot_configs() -> Dictionary:
@@ -769,36 +883,17 @@ func _build_wooden_stool(parent: Node3D) -> void:
 	stool.name = "WoodenStool"
 	parent.add_child(stool)
 
-	_add_cyl(stool, "SeatWood", 0.22, 0.21, 0.04, 18, Vector3(0.0, 0.55, 0.0), Vector3.ZERO, _mat_dark_wood, true)
-	_add_cyl(stool, "SeatCushion", 0.20, 0.21, 0.045, 18, Vector3(0.0, 0.585, 0.0), Vector3.ZERO, _mat_leather, true)
+	# Verified CC0 bar stool (native backrest +X -> rotate -90 deg Y so it sits at +Z behind character)
+	# Scaled so wooden seat top (native y=0.640m) sits cleanly at y=0.605m (matching original SeatCushion top)
+	var stool_model := MODEL_BAR_STOOL.instantiate() as Node3D
+	stool_model.name = "BarStoolGLB"
+	stool_model.rotation_degrees = Vector3(0.0, -90.0, 0.0)
+	stool_model.scale = Vector3(0.95, 0.605 / 0.640, 0.95)
+	_set_branch_shadow_casting(stool_model, false)
+	stool.add_child(stool_model)
 
-	var leg_offsets: Array[Vector3] = [
-		Vector3(-0.14, 0.27, -0.14),
-		Vector3(0.14, 0.27, -0.14),
-		Vector3(-0.14, 0.27, 0.14),
-		Vector3(0.14, 0.27, 0.14),
-	]
-	for idx in range(leg_offsets.size()):
-		var lo: Vector3 = leg_offsets[idx]
-		var tilt_x: float = 6.0 if lo.z > 0.0 else -6.0
-		var tilt_z: float = -6.0 if lo.x > 0.0 else 6.0
-		_add_cyl(stool, "Leg_%d" % idx, 0.022, 0.017, 0.56, 8, lo, Vector3(tilt_x, 0.0, tilt_z), _mat_dark_wood, true)
-
-	var ring := MeshInstance3D.new()
-	ring.name = "FootrestRing"
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.175
-	torus.outer_radius = 0.195
-	torus.rings = 16
-	torus.ring_segments = 8
-	ring.mesh = torus
-	ring.material_override = _mat_brass
-	ring.position = Vector3(0.0, 0.20, 0.0)
-	stool.add_child(ring)
-
-	_add_box(stool, "BackPostLeft", Vector3(0.032, 0.34, 0.032), Vector3(-0.14, 0.72, 0.18), Vector3(8.0, 0.0, 0.0), _mat_dark_wood, true)
-	_add_box(stool, "BackPostRight", Vector3(0.032, 0.34, 0.032), Vector3(0.14, 0.72, 0.18), Vector3(8.0, 0.0, 0.0), _mat_dark_wood, true)
-	_add_box(stool, "BackRail", Vector3(0.34, 0.11, 0.032), Vector3(0.0, 0.87, 0.20), Vector3(8.0, 0.0, 0.0), _mat_dark_wood, true)
+	# Fitted PBR brown leather seat pad resting cleanly on the wooden seat top
+	_add_cyl(stool, "SeatLeatherPad", 0.175, 0.178, 0.014, 20, Vector3(0.0, 0.604, 0.0), Vector3.ZERO, _mat_leather, false)
 
 
 func _build_swaying_ceiling_lamp() -> void:
@@ -807,9 +902,13 @@ func _build_swaying_ceiling_lamp() -> void:
 	_lamp_pivot.position = Vector3(0.0, 3.35, 0.0)
 	add_child(_lamp_pivot)
 
-	_add_cyl(_lamp_pivot, "LampCord", 0.008, 0.008, 1.05, 8, Vector3(0.0, -0.525, 0.0), Vector3.ZERO, _mat_dark_metal, false)
-	_add_cyl(_lamp_pivot, "LampShade", 0.075, 0.27, 0.20, 20, Vector3(0.0, -1.10, 0.0), Vector3.ZERO, _mat_dark_metal, false)
-	_add_cyl(_lamp_pivot, "LampBrassSocket", 0.042, 0.048, 0.08, 12, Vector3(0.0, -0.99, 0.0), Vector3.ZERO, _mat_brass, false)
+	# Verified CC0 vintage metal pendant lamp (native y=[-1.340, 0.0153]), top-anchored flush at ceiling
+	var lamp_model := MODEL_PENDANT_LAMP.instantiate() as Node3D
+	lamp_model.name = "PendantLampGLB"
+	lamp_model.scale = Vector3.ONE * 0.89
+	lamp_model.position = Vector3(0.0, -0.014, 0.0)
+	_set_branch_shadow_casting(lamp_model, false)
+	_lamp_pivot.add_child(lamp_model)
 
 	var bulb_mat := StandardMaterial3D.new()
 	bulb_mat.albedo_color = Color(1.0, 0.88, 0.68)
@@ -819,11 +918,11 @@ func _build_swaying_ceiling_lamp() -> void:
 	var bulb := MeshInstance3D.new()
 	bulb.name = "TungstenBulb"
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.048
-	sphere.height = 0.096
+	sphere.radius = 0.042
+	sphere.height = 0.084
 	bulb.mesh = sphere
 	bulb.material_override = bulb_mat
-	bulb.position = Vector3(0.0, -1.16, 0.0)
+	bulb.position = Vector3(0.0, -1.07, 0.0)
 	bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_lamp_pivot.add_child(bulb)
 

@@ -606,6 +606,82 @@ func play_live_shot() -> void:
 		_muzzle_sparks.emitting = true
 
 
+var _optimistic_spinning: bool = false
+
+
+func _process(delta: float) -> void:
+	if _optimistic_spinning and _cylinder_pivot:
+		_cylinder_pivot.rotation.z -= delta * 18.0
+
+
+func eject_current_chamber() -> Dictionary:
+	var was_loaded: bool = loaded_chambers.has(current_chamber)
+	if was_loaded:
+		loaded_chambers.erase(current_chamber)
+		_refresh_loaded_visuals()
+	advance_one_chamber()
+	return {
+		"was_loaded": was_loaded,
+		"remaining_bullets": loaded_chambers.size(),
+	}
+
+
+func begin_optimistic_spin() -> void:
+	if is_spinning or _optimistic_spinning:
+		return
+	if _spin_tween and _spin_tween.is_valid():
+		_spin_tween.kill()
+	is_spinning = true
+	_optimistic_spinning = true
+	spin_started.emit()
+	if _hammer_pivot:
+		var htw := create_tween()
+		htw.tween_property(_hammer_pivot, "rotation_degrees:x", -28.0, 0.14) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
+func cancel_optimistic_spin() -> void:
+	if not _optimistic_spinning:
+		return
+	_optimistic_spinning = false
+	is_spinning = false
+	if _cylinder_pivot:
+		_cylinder_pivot.rotation.z = -float(current_chamber) * CHAMBER_STEP_RAD
+	if _hammer_pivot:
+		_hammer_pivot.rotation_degrees.x = 0.0
+
+
+func finish_optimistic_spin(target_chamber: int) -> void:
+	var clamped_target: int = posmod(target_chamber, CHAMBER_COUNT)
+	if not _optimistic_spinning:
+		spin_cylinder(2, clamped_target)
+		return
+	_optimistic_spinning = false
+	if _spin_tween and _spin_tween.is_valid():
+		_spin_tween.kill()
+
+	var cur_z: float = fposmod(_cylinder_pivot.rotation.z, TAU)
+	_cylinder_pivot.rotation.z = cur_z
+	var desired_mod: float = fposmod(-float(clamped_target) * CHAMBER_STEP_RAD, TAU)
+	var delta_ccw: float = fposmod(cur_z - desired_mod, TAU)
+	if delta_ccw < 0.25:
+		delta_ccw += TAU
+	var end_z: float = cur_z - (TAU + delta_ccw)
+
+	_spin_tween = create_tween()
+	_spin_tween.set_parallel(true)
+	_spin_tween.tween_property(_cylinder_pivot, "rotation:z", end_z, 0.58) \
+		.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+	_spin_tween.tween_property(_hammer_pivot, "rotation_degrees:x", 0.0, 0.16) \
+		.set_delay(0.42).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_spin_tween.chain().tween_callback(func() -> void:
+		current_chamber = clamped_target
+		_cylinder_pivot.rotation.z = fposmod(_cylinder_pivot.rotation.z, TAU)
+		is_spinning = false
+		spin_finished.emit(current_chamber, loaded_chambers.has(current_chamber))
+	)
+
+
 func sync_chamber_state(chambers: Array[int], active_chamber: int) -> void:
 	loaded_chambers.clear()
 	for c in chambers:
@@ -620,6 +696,8 @@ func sync_chamber_state(chambers: Array[int], active_chamber: int) -> void:
 
 func spin_cylinder(extra_full_turns: int = 3, forced_target_chamber: int = -1) -> void:
 	if is_spinning:
+		if _optimistic_spinning and forced_target_chamber >= 0:
+			finish_optimistic_spin(forced_target_chamber)
 		return
 	is_spinning = true
 	spin_started.emit()

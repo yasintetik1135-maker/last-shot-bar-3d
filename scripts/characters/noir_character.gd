@@ -12,7 +12,19 @@ enum ArmPose {
 	REST = 0,
 	HOLD_GUN = 1,
 	AIM_TEMPLE = 2,
+	AIM_TARGET = 3,
 }
+
+const HAT_NAMES: Array[String] = ["Fötr", "Maske", "Kasket", "Melon"]
+
+const COAT_TONES: Array[Dictionary] = [
+	{"name": "Kahve", "coat": Color(0.26, 0.16, 0.11), "accent": Color(0.72, 0.14, 0.14)},
+	{"name": "Bordo", "coat": Color(0.32, 0.09, 0.14), "accent": Color(0.86, 0.66, 0.24)},
+	{"name": "Lacivert", "coat": Color(0.14, 0.20, 0.30), "accent": Color(0.78, 0.42, 0.14)},
+	{"name": "Zümrüt", "coat": Color(0.10, 0.24, 0.17), "accent": Color(0.84, 0.72, 0.32)},
+	{"name": "Kömür", "coat": Color(0.12, 0.12, 0.14), "accent": Color(0.56, 0.18, 0.46)},
+	{"name": "Tütün", "coat": Color(0.38, 0.30, 0.21), "accent": Color(0.20, 0.40, 0.68)},
+]
 
 const APPEARANCE_PRESETS: Array[Dictionary] = [
 	{"name": "Dedektif", "style": Style.FEDORA_DETECTIVE, "coat": Color(0.26, 0.16, 0.11), "accent": Color(0.72, 0.14, 0.14)},
@@ -29,11 +41,15 @@ const APPEARANCE_PRESETS: Array[Dictionary] = [
 @export var accent_color: Color = Color(0.62, 0.14, 0.14)
 @export var phase_offset: float = 0.0
 @export var show_name_tag: bool = false
+@export var glasses_enabled: bool = false
 
 var appearance_id: int = 0
 var is_eliminated: bool = false
 var is_active_turn: bool = false
 var current_arm_pose: ArmPose = ArmPose.REST
+var _aim_target_world: Vector3 = Vector3.ZERO
+var _target_highlighted: bool = false
+var _is_handcuffed: bool = false
 
 var _torso_pivot: Node3D
 var _head_pivot: Node3D
@@ -43,6 +59,9 @@ var _right_elbow_pivot: Node3D
 var _gun_socket: Node3D
 var _speech_label: Label3D
 var _name_label: Label3D
+var _target_marker_root: Node3D
+var _target_marker_label: Label3D
+var _handcuff_label: Label3D
 
 var _time: float = 0.0
 var _base_torso_y: float = 0.76
@@ -68,12 +87,18 @@ func _process(delta: float) -> void:
 		_torso_pivot.position.y = _base_torso_y + breath * 0.007
 		_torso_pivot.rotation.x = deg_to_rad(2.5 + breath * 1.0)
 
-	# Subtle watchful head glance (steadier when aiming at temple)
+	# Subtle watchful head glance (steadier when aiming)
 	if _head_pivot:
-		var amp: float = 2.0 if current_arm_pose == ArmPose.AIM_TEMPLE else (4.0 if is_active_turn else 9.0)
+		var amp: float = 2.0 if (current_arm_pose == ArmPose.AIM_TEMPLE or current_arm_pose == ArmPose.AIM_TARGET) else (4.0 if is_active_turn else 9.0)
 		var yaw: float = sin(_time * 0.55) * amp + sin(_time * 0.23) * (amp * 0.45)
 		var pitch: float = -6.0 + cos(_time * 0.72) * 2.0
 		_head_pivot.rotation_degrees = Vector3(pitch, yaw, sin(_time * 0.4) * 1.4)
+
+	# Pulsing bright green [HEDEF SEÇ] marker when selecting target
+	if _target_highlighted and _target_marker_root:
+		var pulse: float = 1.0 + sin(_time * 6.5) * 0.08
+		_target_marker_root.scale = Vector3.ONE * pulse
+		_target_marker_root.position.y = 1.76 + sin(_time * 4.5) * 0.025
 
 
 func _make_mat(color: Color, roughness: float = 0.75, metallic: float = 0.05) -> StandardMaterial3D:
@@ -286,23 +311,6 @@ func _build_character() -> void:
 			var visor := BoxMesh.new()
 			visor.size = Vector3(0.142, 0.012, 0.088)
 			_add_mesh(_head_pivot, "FlatCapVisor", visor, Vector3(0.0, 0.178, -0.106), Vector3(16.0, 0.0, 0.0), mat_hat)
-			var lens := CylinderMesh.new()
-			lens.top_radius = 0.029
-			lens.bottom_radius = 0.029
-			lens.height = 0.007
-			lens.radial_segments = 16
-			_add_mesh(_head_pivot, "LensLeft", lens, Vector3(-0.041, 0.116, -0.106), Vector3(90.0, 0.0, 0.0), mat_smoked_glass)
-			_add_mesh(_head_pivot, "LensRight", lens, Vector3(0.041, 0.116, -0.106), Vector3(90.0, 0.0, 0.0), mat_smoked_glass)
-			var rim := CylinderMesh.new()
-			rim.top_radius = 0.031
-			rim.bottom_radius = 0.031
-			rim.height = 0.004
-			rim.radial_segments = 16
-			_add_mesh(_head_pivot, "LensRimLeft", rim, Vector3(-0.041, 0.116, -0.104), Vector3(90.0, 0.0, 0.0), mat_brass)
-			_add_mesh(_head_pivot, "LensRimRight", rim, Vector3(0.041, 0.116, -0.104), Vector3(90.0, 0.0, 0.0), mat_brass)
-			var bridge := BoxMesh.new()
-			bridge.size = Vector3(0.030, 0.005, 0.005)
-			_add_mesh(_head_pivot, "GlassesBridge", bridge, Vector3(0.0, 0.118, -0.108), Vector3.ZERO, mat_brass)
 
 		Style.BOWLER_MONOCLE:
 			var brim := CylinderMesh.new()
@@ -315,6 +323,26 @@ func _build_character() -> void:
 			dome.radius = 0.118
 			dome.height = 0.21
 			_add_mesh(_head_pivot, "BowlerDome", dome, Vector3(0.0, 0.225, 0.0), Vector3.ZERO, mat_hat)
+
+	# Optional smoked brass-rimmed Noir glasses (can be combined with ANY hat style!)
+	if glasses_enabled:
+		var lens := CylinderMesh.new()
+		lens.top_radius = 0.029
+		lens.bottom_radius = 0.029
+		lens.height = 0.007
+		lens.radial_segments = 16
+		_add_mesh(_head_pivot, "LensLeft", lens, Vector3(-0.041, 0.116, -0.110), Vector3(90.0, 0.0, 0.0), mat_smoked_glass)
+		_add_mesh(_head_pivot, "LensRight", lens, Vector3(0.041, 0.116, -0.110), Vector3(90.0, 0.0, 0.0), mat_smoked_glass)
+		var rim := CylinderMesh.new()
+		rim.top_radius = 0.031
+		rim.bottom_radius = 0.031
+		rim.height = 0.004
+		rim.radial_segments = 16
+		_add_mesh(_head_pivot, "LensRimLeft", rim, Vector3(-0.041, 0.116, -0.108), Vector3(90.0, 0.0, 0.0), mat_brass)
+		_add_mesh(_head_pivot, "LensRimRight", rim, Vector3(0.041, 0.116, -0.108), Vector3(90.0, 0.0, 0.0), mat_brass)
+		var bridge := BoxMesh.new()
+		bridge.size = Vector3(0.030, 0.005, 0.005)
+		_add_mesh(_head_pivot, "GlassesBridge", bridge, Vector3(0.0, 0.118, -0.112), Vector3.ZERO, mat_brass)
 
 	# Compact 3D Billboard Speech Bubble above character head (small & readable with dark pill backdrop)
 	var speech_root := Node3D.new()
@@ -367,6 +395,64 @@ func _build_character() -> void:
 	_name_label.text = character_name
 	_name_label.visible = show_name_tag
 	add_child(_name_label)
+
+	# Handcuffed status tag above name
+	_handcuff_label = Label3D.new()
+	_handcuff_label.name = "HandcuffTag3D"
+	_handcuff_label.position = Vector3(0.0, 1.69, -0.02)
+	_handcuff_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_handcuff_label.font_size = 22
+	_handcuff_label.pixel_size = 0.0016
+	_handcuff_label.modulate = Color(0.68, 0.88, 1.0, 1.0)
+	_handcuff_label.outline_modulate = Color(0.05, 0.09, 0.14, 0.96)
+	_handcuff_label.outline_size = 8
+	_handcuff_label.shaded = false
+	_handcuff_label.no_depth_test = true
+	_handcuff_label.render_priority = 2
+	_handcuff_label.text = "[KELEPÇELİ]"
+	_handcuff_label.visible = false
+	add_child(_handcuff_label)
+
+	# Bright green pulsing [HEDEF SEÇ] indicator for target shooting
+	_target_marker_root = Node3D.new()
+	_target_marker_root.name = "TargetSelectMarker"
+	_target_marker_root.position = Vector3(0.0, 1.76, -0.02)
+	_target_marker_root.visible = false
+	add_child(_target_marker_root)
+
+	var ring_mi := MeshInstance3D.new()
+	ring_mi.name = "TargetHalo"
+	var halo_torus := TorusMesh.new()
+	halo_torus.inner_radius = 0.15
+	halo_torus.outer_radius = 0.175
+	halo_torus.rings = 24
+	halo_torus.ring_segments = 8
+	ring_mi.mesh = halo_torus
+	var halo_mat := StandardMaterial3D.new()
+	halo_mat.albedo_color = Color(0.24, 1.0, 0.46)
+	halo_mat.emission_enabled = true
+	halo_mat.emission = Color(0.18, 0.96, 0.42)
+	halo_mat.emission_energy_multiplier = 3.2
+	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mi.material_override = halo_mat
+	ring_mi.position = Vector3(0.0, -0.22, 0.0)
+	ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_target_marker_root.add_child(ring_mi)
+
+	_target_marker_label = Label3D.new()
+	_target_marker_label.name = "TargetLabel3D"
+	_target_marker_label.position = Vector3(0.0, 0.02, 0.0)
+	_target_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_target_marker_label.font_size = 30
+	_target_marker_label.pixel_size = 0.0020
+	_target_marker_label.modulate = Color(0.38, 1.0, 0.56, 1.0)
+	_target_marker_label.outline_modulate = Color(0.02, 0.12, 0.05, 0.98)
+	_target_marker_label.outline_size = 10
+	_target_marker_label.shaded = false
+	_target_marker_label.no_depth_test = true
+	_target_marker_label.render_priority = 3
+	_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
+	_target_marker_root.add_child(_target_marker_label)
 
 
 func _build_table_forearm_hand(node_name: String, pos: Vector3, rot_deg: Vector3, mat_glove: Material, mat_coat: Material, mat_shirt: Material) -> Node3D:
@@ -437,6 +523,12 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 			elbow_rot = Vector3(-40.0, 0.0, 160.0)
 			socket_pos = Vector3(0.0, -0.29, -0.01)
 			socket_rot = Vector3(0.0, 90.0, 0.0)
+		ArmPose.AIM_TARGET:
+			# Arm extends forward cleanly over the round table to aim at another seated player
+			shoulder_rot = Vector3(72.0, -8.0, 6.0)
+			elbow_rot = Vector3(14.0, 0.0, -6.0)
+			socket_pos = Vector3(0.0, -0.31, -0.02)
+			socket_rot = Vector3(-84.0, 0.0, 0.0)
 
 	if _arm_tween and _arm_tween.is_valid():
 		_arm_tween.kill()
@@ -447,6 +539,8 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 		_gun_socket.position = socket_pos
 		if pose == ArmPose.AIM_TEMPLE:
 			_align_socket_to_own_temple()
+		elif pose == ArmPose.AIM_TARGET:
+			_align_socket_to_world_target()
 		else:
 			_gun_socket.rotation_degrees = socket_rot
 		return
@@ -459,9 +553,13 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	_arm_tween.tween_property(_gun_socket, "position", socket_pos, duration) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	if pose != ArmPose.AIM_TEMPLE:
+	if pose != ArmPose.AIM_TEMPLE and pose != ArmPose.AIM_TARGET:
 		_arm_tween.tween_property(_gun_socket, "rotation_degrees", socket_rot, duration) \
 			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+
+
+func set_aim_target_world(target_world_pos: Vector3) -> void:
+	_aim_target_world = target_world_pos
 
 
 func _align_socket_to_own_temple() -> void:
@@ -471,6 +569,14 @@ func _align_socket_to_own_temple() -> void:
 	var sock_pos: Vector3 = _gun_socket.global_position
 	if sock_pos.distance_squared_to(head_center_world) > 0.001:
 		_gun_socket.look_at(head_center_world, Vector3.UP)
+
+
+func _align_socket_to_world_target() -> void:
+	if not _gun_socket:
+		return
+	var sock_pos: Vector3 = _gun_socket.global_position
+	if sock_pos.distance_squared_to(_aim_target_world) > 0.005:
+		_gun_socket.look_at(_aim_target_world, Vector3.UP)
 
 
 func show_emote(text: String, duration: float = 2.0) -> void:
@@ -502,6 +608,8 @@ func get_head_focus_position() -> Vector3:
 func get_gun_socket_transform() -> Transform3D:
 	if current_arm_pose == ArmPose.AIM_TEMPLE:
 		_align_socket_to_own_temple()
+	elif current_arm_pose == ArmPose.AIM_TARGET:
+		_align_socket_to_world_target()
 	return _gun_socket.global_transform
 
 
@@ -510,14 +618,36 @@ func set_display_name(new_name: String, show_tag: bool = true) -> void:
 	show_name_tag = show_tag
 	if _name_label:
 		_name_label.text = character_name
-		_name_label.visible = show_name_tag and not is_eliminated
+		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted
+	if _target_marker_label:
+		_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
+
+
+func set_target_highlight(active: bool) -> void:
+	_target_highlighted = active and not is_eliminated
+	if _target_marker_root:
+		_target_marker_root.visible = _target_highlighted
+	if _name_label:
+		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted
+
+
+func set_handcuffed_visual(active: bool) -> void:
+	_is_handcuffed = active and not is_eliminated
+	if _handcuff_label:
+		_handcuff_label.visible = _is_handcuffed
 
 
 func play_eliminate_animation() -> void:
 	is_eliminated = true
 	is_active_turn = false
+	_target_highlighted = false
+	_is_handcuffed = false
 	if _name_label:
 		_name_label.visible = false
+	if _target_marker_root:
+		_target_marker_root.visible = false
+	if _handcuff_label:
+		_handcuff_label.visible = false
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
@@ -544,6 +674,8 @@ func play_eliminate_animation() -> void:
 func reset_pose() -> void:
 	is_eliminated = false
 	is_active_turn = false
+	_target_highlighted = false
+	_is_handcuffed = false
 	if _elim_tween and _elim_tween.is_valid():
 		_elim_tween.kill()
 	if _arm_tween and _arm_tween.is_valid():
@@ -551,6 +683,10 @@ func reset_pose() -> void:
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
+	if _target_marker_root:
+		_target_marker_root.visible = false
+	if _handcuff_label:
+		_handcuff_label.visible = false
 	if _name_label:
 		_name_label.visible = show_name_tag
 	if _torso_pivot:

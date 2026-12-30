@@ -48,6 +48,30 @@ func focus_menu_orbit() -> void:
 	_tension_target = 0.0
 
 
+func focus_character_preview() -> void:
+	# Frames the right side of the viewport cleanly on the rotating 3D preview figure
+	_orbit_mode = false
+	_base_pos = Vector3(-0.34, 1.44, 1.56)
+	_base_look_target = Vector3(-0.08, 1.18, 0.06)
+	_target_fov = 48.0
+	_allow_drag_look = false
+	_drag_yaw_deg = 0.0
+	_drag_pitch_deg = 0.0
+	_tension_target = 0.0
+
+
+func focus_target_select() -> void:
+	# Pulls slightly back so all seated opponents around the round table are easy to tap
+	_orbit_mode = false
+	_base_pos = Vector3(0.0, 1.56, 1.46)
+	_base_look_target = Vector3(0.0, 1.06, -0.35)
+	_target_fov = 58.0
+	_allow_drag_look = false
+	_drag_yaw_deg = 0.0
+	_drag_pitch_deg = 0.0
+	_tension_target = 0.0
+
+
 func focus_table_overview() -> void:
 	_orbit_mode = false
 	_base_pos = table_eye_position

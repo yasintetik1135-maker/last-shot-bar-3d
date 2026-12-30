@@ -7,13 +7,19 @@ enum RuleMode {
 }
 
 enum CardType {
-	WHISKEY = 0,
-	REVERSE = 1,
-	MAGNIFIER = 2,
+	HANDCUFFS = 0, # KELEPÇE: Sıradakini 1 tur zincirler (pas geçer)
+	WHISKEY = 1,   # VİSKİ: Kendi sıranı pas geç
+	MAGNIFIER = 2, # BÜYÜTEÇ: Mevcut yuvaya gizlice göz at
+	BEER = 3,      # BİRA: Mevcut yuvadaki mermiyi yere boşalt
 }
+
+const INITIAL_CARDS_COUNT: int = 2
+const MAX_CARDS_COUNT: int = 3
+const CARD_TYPE_COUNT: int = 4
 
 signal match_state_updated(snapshot: Dictionary)
 signal player_controls_changed(can_spin: bool, can_pull: bool, show_spin: bool)
+signal target_selection_changed(active: bool, targets: Array)
 signal player_cards_updated(cards: Array, can_use_cards: bool)
 signal toast_requested(text: String, accent: String, duration: float)
 signal clear_toast_requested
@@ -49,10 +55,16 @@ var _match_gen: int = 0
 var _waiting_for_player_spin: bool = false
 var _waiting_for_player_pull: bool = false
 var _player_can_use_cards: bool = false
+var _selecting_target: bool = false
 var _gun_tween: Tween
 var _tremor_active: bool = false
 var _tremor_base_transform: Transform3D
 var _attached_bot: NoirCharacter = null
+
+# Optimistic Local Execution state (zero perceived lag on local button presses)
+var _optimistic_spin_active: bool = false
+var _optimistic_aim_active: bool = false
+var _optimistic_aim_target_id: String = ""
 
 # Online multiplayer sync state
 var _online_room_data: Dictionary = {}
@@ -111,6 +123,7 @@ func _process(delta: float) -> void:
 			_afk_last_int_sec = sec_left
 			afk_timer_updated.emit(true, sec_left, is_my_turn)
 		if is_my_turn and _afk_remaining <= 0.1 and not OnlineManager.is_host:
+			_exit_target_select_visuals()
 			_waiting_for_player_spin = false
 			_waiting_for_player_pull = false
 			_player_can_use_cards = false
@@ -125,16 +138,19 @@ func _process(delta: float) -> void:
 			if active_idx >= 0 and active_idx < roster.size():
 				var actor_dict: Dictionary = roster[active_idx] as Dictionary
 				if bool(actor_dict.get("alive", false)):
-					_host_handle_action(str(actor_dict.get("id", "")), "pull", -1, true)
+					var aid_str: String = str(actor_dict.get("id", ""))
+					_host_handle_action(aid_str, "pull", -1, aid_str, true)
 
 	if not bar_scene or not bar_scene.revolver:
 		return
 	var rev: Revolver3D = bar_scene.revolver
 
-	# Keep revolver locked tightly inside active bot's/remote player's articulated gloved hand (ZERO floating!)
+	# Smooth transform.interpolate_with tracking to active bot's/remote player's gloved hand (ZERO teleport!)
 	if _attached_bot != null and is_instance_valid(_attached_bot):
 		var sock: Transform3D = _attached_bot.get_gun_socket_transform()
-		rev.global_transform = Transform3D(sock.basis.scaled(Vector3.ONE * rev.heroic_scale), sock.origin)
+		var target_xf := Transform3D(sock.basis.scaled(Vector3.ONE * rev.heroic_scale), sock.origin)
+		var blend: float = clampf(delta * 18.0, 0.0, 1.0)
+		rev.global_transform = rev.global_transform.interpolate_with(target_xf, blend)
 		return
 
 	# Subtle hand tremor on the 3D revolver when the local player pulls the trigger
@@ -156,9 +172,13 @@ func _init_roster() -> void:
 		"name": "Sen",
 		"is_bot": false,
 		"alive": true,
+		"handcuffed": false,
 		"dry_fires": 0,
 		"cards": [],
-		"appearance": OnlineManager.appearance_id,
+		"appearance": OnlineManager.coat_tone,
+		"hat": OnlineManager.hat_style,
+		"glasses": OnlineManager.glasses_enabled,
+		"coat": OnlineManager.coat_tone,
 		"character": null,
 	})
 	if bar_scene:
@@ -170,9 +190,13 @@ func _init_roster() -> void:
 				"name": ch.character_name,
 				"is_bot": true,
 				"alive": true,
+				"handcuffed": false,
 				"dry_fires": 0,
 				"cards": [],
 				"appearance": ch.appearance_id,
+				"hat": int(ch.style),
+				"glasses": ch.glasses_enabled,
+				"coat": ch.appearance_id,
 				"character": ch,
 			})
 
@@ -185,8 +209,10 @@ func stop_and_return_to_menu() -> void:
 	_waiting_for_player_spin = false
 	_waiting_for_player_pull = false
 	_player_can_use_cards = false
+	_exit_target_select_visuals()
 	_tremor_active = false
 	_attached_bot = null
+	_clear_optimistic_state()
 
 	_online_room_data = {}
 	_online_match_id = 0
@@ -214,8 +240,10 @@ func stop_and_return_to_menu() -> void:
 		bar_scene.set_tension_light(false)
 		bar_scene.setup_offline_bots()
 		if bar_scene.revolver:
+			bar_scene.revolver.cancel_optimistic_spin()
 			_move_revolver_to(bar_scene.get_table_gun_transform(), 0.35)
 	if table_camera:
+		table_camera.set_tension_zoom(false)
 		table_camera.focus_menu_orbit()
 
 	tension_vignette_changed.emit(false)
@@ -226,8 +254,92 @@ func stop_and_return_to_menu() -> void:
 	player_cards_updated.emit([], false)
 
 
+func _clear_optimistic_state() -> void:
+	_optimistic_spin_active = false
+	_optimistic_aim_active = false
+	_optimistic_aim_target_id = ""
+
+
+func _exit_target_select_visuals() -> void:
+	_selecting_target = false
+	for p in players:
+		var ch: Variant = p.get("character", null)
+		if ch != null and is_instance_valid(ch):
+			(ch as NoirCharacter).set_target_highlight(false)
+	target_selection_changed.emit(false, [])
+
+
+func _get_living_opponents_for(actor_index: int) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for i in range(players.size()):
+		if i == actor_index:
+			continue
+		var p: Dictionary = players[i]
+		if bool(p.get("alive", false)):
+			out.append({
+				"id": str(p["id"]),
+				"index": i,
+				"name": str(p["name"]),
+			})
+	return out
+
+
+func _find_player_index_by_id(pid: String) -> int:
+	for i in range(players.size()):
+		if str(players[i].get("id", "")) == pid:
+			return i
+	return -1
+
+
+func _get_target_head_world_pos(target_index: int) -> Vector3:
+	if target_index == local_player_index:
+		# Aim straight toward local player's camera eye position (+Z)
+		return Vector3(0.0, 1.38, 1.15)
+	if target_index >= 0 and target_index < players.size():
+		var ch: Variant = players[target_index].get("character", null)
+		if ch != null and is_instance_valid(ch):
+			return (ch as NoirCharacter).get_head_focus_position()
+	return Vector3(0.0, 1.25, -1.0)
+
+
+func _sync_handcuff_visuals() -> void:
+	for p in players:
+		var ch: Variant = p.get("character", null)
+		if ch != null and is_instance_valid(ch):
+			(ch as NoirCharacter).set_handcuffed_visual(bool(p.get("handcuffed", false)))
+
+
+func try_select_3d_target_at_screen_pos(screen_pos: Vector2) -> bool:
+	if not _selecting_target or not is_match_running or not table_camera:
+		return false
+	var best_pid: String = ""
+	var best_dist: float = 125.0
+	for i in range(players.size()):
+		if i == local_player_index:
+			continue
+		var p: Dictionary = players[i]
+		if not bool(p.get("alive", false)):
+			continue
+		var ch: Variant = p.get("character", null)
+		if ch == null or not is_instance_valid(ch):
+			continue
+		var head_pos: Vector3 = (ch as NoirCharacter).get_head_focus_position()
+		if table_camera.is_position_behind(head_pos):
+			continue
+		var proj_head: Vector2 = table_camera.unproject_position(head_pos)
+		var proj_chest: Vector2 = table_camera.unproject_position(head_pos + Vector3(0.0, -0.22, 0.0))
+		var d: float = minf(screen_pos.distance_to(proj_head), screen_pos.distance_to(proj_chest))
+		if d < best_dist:
+			best_dist = d
+			best_pid = str(p["id"])
+	if not best_pid.is_empty():
+		request_player_shoot_target(best_pid)
+		return true
+	return false
+
+
 # ==============================================================================
-# OFFLINE SINGLE-PLAYER MODE (PRESERVED 100%)
+# OFFLINE SINGLE-PLAYER MODE (PRESERVED + TARGET SHOOTING & 4 SECRET CARDS)
 # ==============================================================================
 
 func start_match(config: Dictionary) -> void:
@@ -238,6 +350,8 @@ func start_match(config: Dictionary) -> void:
 	local_player_index = 0
 	_online_anim_busy = false
 	_online_game_queue.clear()
+	_clear_optimistic_state()
+	_exit_target_select_visuals()
 	_afk_active = false
 	afk_timer_updated.emit(false, 0, false)
 
@@ -247,6 +361,7 @@ func start_match(config: Dictionary) -> void:
 	bar_cards_enabled = bool(config.get("bar_cards_enabled", true))
 
 	if bar_scene:
+		bar_scene.hide_character_preview()
 		bar_scene.setup_offline_bots()
 
 	is_match_running = true
@@ -273,8 +388,9 @@ func start_match(config: Dictionary) -> void:
 		if p["character"]:
 			(p["character"] as NoirCharacter).reset_pose()
 
+	# Every player starts with 2 random secret cards!
 	if bar_cards_enabled:
-		_deal_round_cards()
+		_deal_cards_to_alive(INITIAL_CARDS_COUNT)
 
 	spectator_mode_changed.emit(false)
 	player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
@@ -306,13 +422,14 @@ func start_match(config: Dictionary) -> void:
 	_begin_turn(gen)
 
 
-func _deal_round_cards() -> void:
+func _deal_cards_to_alive(count_each: int) -> void:
 	for p in players:
-		if not p["alive"]:
+		if not bool(p.get("alive", false)):
 			continue
 		var cards: Array = p["cards"]
-		if cards.size() < 2:
-			cards.append(randi() % 3)
+		for _i in range(count_each):
+			if cards.size() < MAX_CARDS_COUNT:
+				cards.append(randi() % CARD_TYPE_COUNT)
 
 
 func _emit_player_cards() -> void:
@@ -374,12 +491,14 @@ func _emit_snapshot() -> void:
 			"id": i,
 			"name": str(p["name"]),
 			"alive": bool(p["alive"]),
+			"handcuffed": bool(p.get("handcuffed", false)),
 			"dry_fires": int(p["dry_fires"]),
 			"is_active": (i == current_turn_index and is_match_running),
 		})
 	var local_alive: bool = false
 	if local_player_index >= 0 and local_player_index < players.size():
 		local_alive = bool(players[local_player_index]["alive"])
+	_sync_handcuff_visuals()
 	match_state_updated.emit({
 		"active_name": active_name,
 		"active_id": current_turn_index,
@@ -397,28 +516,27 @@ func _emit_snapshot() -> void:
 	})
 
 
-func _move_revolver_to(target_xform: Transform3D, duration: float = 0.42) -> void:
+func _move_revolver_to(target_xform: Transform3D, duration: float = 0.36) -> void:
 	if not bar_scene or not bar_scene.revolver:
 		return
 	_attached_bot = null
 	if _gun_tween and _gun_tween.is_valid():
 		_gun_tween.kill()
 	var rev: Revolver3D = bar_scene.revolver
-	var start_pos: Vector3 = rev.global_position
-	var start_quat: Quaternion = rev.global_transform.basis.get_rotation_quaternion()
-	var end_pos: Vector3 = target_xform.origin
-	var end_quat: Quaternion = target_xform.basis.get_rotation_quaternion()
+	var start_xf: Transform3D = rev.global_transform
+	var end_xf := Transform3D(target_xform.basis.orthonormalized().scaled(Vector3.ONE * rev.heroic_scale), target_xform.origin)
+
+	if duration <= 0.01:
+		rev.global_transform = end_xf
+		return
 
 	_gun_tween = create_tween()
 	_gun_tween.tween_method(func(weight: float) -> void:
-		var p: Vector3 = start_pos.lerp(end_pos, weight)
-		var q: Quaternion = start_quat.slerp(end_quat, weight)
-		rev.global_transform = Transform3D(Basis(q).scaled(Vector3.ONE * rev.heroic_scale), p)
+		rev.global_transform = start_xf.interpolate_with(end_xf, weight)
 	, 0.0, 1.0, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 
 
 func _drop_revolver_to_table() -> void:
-	# Snappy gravity drop onto the table center when a character is eliminated (never floats!)
 	if not bar_scene or not bar_scene.revolver:
 		return
 	_attached_bot = null
@@ -426,16 +544,12 @@ func _drop_revolver_to_table() -> void:
 		_gun_tween.kill()
 	var rev: Revolver3D = bar_scene.revolver
 	var target_xform: Transform3D = bar_scene.get_table_gun_transform()
-	var start_pos: Vector3 = rev.global_position
-	var start_quat: Quaternion = rev.global_transform.basis.get_rotation_quaternion()
-	var end_pos: Vector3 = target_xform.origin
-	var end_quat: Quaternion = target_xform.basis.get_rotation_quaternion()
+	var start_xf: Transform3D = rev.global_transform
+	var end_xf := Transform3D(target_xform.basis.orthonormalized().scaled(Vector3.ONE * rev.heroic_scale), target_xform.origin)
 
 	_gun_tween = create_tween()
 	_gun_tween.tween_method(func(weight: float) -> void:
-		var p: Vector3 = start_pos.lerp(end_pos, weight)
-		var q: Quaternion = start_quat.slerp(end_quat, weight)
-		rev.global_transform = Transform3D(Basis(q).scaled(Vector3.ONE * rev.heroic_scale), p)
+		rev.global_transform = start_xf.interpolate_with(end_xf, weight)
 	, 0.0, 1.0, 0.30).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
 
 
@@ -452,6 +566,19 @@ func _begin_turn(gen: int) -> void:
 			_finish_match()
 			return
 
+	# Check Handcuffs (KELEPÇE) skip turn!
+	if bool(players[current_turn_index].get("handcuffed", false)):
+		players[current_turn_index]["handcuffed"] = false
+		_emit_snapshot()
+		var skipped_name: String = str(players[current_turn_index]["name"])
+		toast_requested.emit("%s KELEPÇELİ — TURU PAS GEÇTİ!" % skipped_name.to_upper(), "amber", 1.15)
+		await get_tree().create_timer(0.85).timeout
+		if gen != _match_gen or not is_match_running:
+			return
+		current_turn_index = _get_next_alive_index(current_turn_index)
+		_begin_turn(gen)
+		return
+
 	turn_number += 1
 	_set_active_bot_flag(current_turn_index)
 	_emit_snapshot()
@@ -464,6 +591,7 @@ func _begin_turn(gen: int) -> void:
 
 
 func _run_player_turn(gen: int) -> void:
+	_exit_target_select_visuals()
 	_player_can_use_cards = false
 	_emit_player_cards()
 	player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
@@ -471,10 +599,10 @@ func _run_player_turn(gen: int) -> void:
 	if table_camera:
 		table_camera.focus_player_turn()
 	if bar_scene:
-		_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.48)
+		_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.42)
 
-	toast_requested.emit("SIRA SENDE", "amber", 1.0)
-	await get_tree().create_timer(0.50).timeout
+	toast_requested.emit("SIRA SENDE", "amber", 0.95)
+	await get_tree().create_timer(0.42).timeout
 	if gen != _match_gen:
 		return
 
@@ -492,8 +620,10 @@ func _run_player_turn(gen: int) -> void:
 
 
 func request_player_use_card(card_slot_index: int) -> void:
+	if _selecting_target:
+		_exit_target_select_visuals()
 	if is_online_mode:
-		_send_online_player_action("card", card_slot_index)
+		_send_online_player_action("card", card_slot_index, "")
 		return
 	if not _player_can_use_cards or not is_match_running or current_turn_index != 0:
 		return
@@ -503,11 +633,28 @@ func request_player_use_card(card_slot_index: int) -> void:
 
 	var gen: int = _match_gen
 	var card_type: int = int(cards[card_slot_index])
+
+	# Guard KELEPÇE if next player is already handcuffed
+	if card_type == CardType.HANDCUFFS:
+		var next_idx: int = _get_next_alive_index(current_turn_index)
+		if next_idx < 0 or next_idx == current_turn_index:
+			return
+		if bool(players[next_idx].get("handcuffed", false)):
+			toast_requested.emit("%s zaten kelepçeli!" % str(players[next_idx]["name"]), "amber", 1.1)
+			return
+
 	cards.remove_at(card_slot_index)
 	if sound_manager:
 		sound_manager.play_card_use()
 
 	match card_type:
+		CardType.HANDCUFFS:
+			var target_idx: int = _get_next_alive_index(current_turn_index)
+			players[target_idx]["handcuffed"] = true
+			_emit_player_cards()
+			_emit_snapshot()
+			toast_requested.emit("KELEPÇE! %s 1 TUR KİLİTLENDİ" % str(players[target_idx]["name"]).to_upper(), "amber", 1.45)
+
 		CardType.WHISKEY:
 			_waiting_for_player_spin = false
 			_waiting_for_player_pull = false
@@ -516,35 +663,47 @@ func request_player_use_card(card_slot_index: int) -> void:
 			_emit_player_cards()
 			toast_requested.emit("VİSKİ! SIRANI PAS GEÇTİN", "amber", 1.25)
 			if bar_scene:
-				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.36)
-			await get_tree().create_timer(0.75).timeout
+				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.34)
+			await get_tree().create_timer(0.72).timeout
 			if gen != _match_gen:
 				return
 			current_turn_index = _get_next_alive_index(current_turn_index)
 			_begin_turn(gen)
 
-		CardType.REVERSE:
-			turn_direction *= -1
-			_emit_player_cards()
-			_emit_snapshot()
-			var dir_txt: String = "SAAT YÖNÜ (↻)" if turn_direction > 0 else "TERS YÖN (↺)"
-			toast_requested.emit("TERS YÖN! YÖN: %s" % dir_txt, "amber", 1.25)
-
 		CardType.MAGNIFIER:
 			var is_loaded: bool = bar_scene.revolver.is_current_chamber_loaded() if (bar_scene and bar_scene.revolver) else false
 			if is_loaded:
-				toast_requested.emit("BÜYÜTEÇ: MEVCUT YUVA DOLU!", "red", 1.8)
+				toast_requested.emit("BÜYÜTEÇ (GİZLİ): YUVA DOLU! (Başkasına sıkabilirsin)", "red", 2.0)
 			else:
-				toast_requested.emit("BÜYÜTEÇ: MEVCUT YUVA BOŞ! (Çevirmeden sıkabilirsin)", "green", 2.0)
-			# Allow immediate trigger pull OR spinning after peeking!
+				toast_requested.emit("BÜYÜTEÇ (GİZLİ): YUVA BOŞ! (Çevirmeden sıkabilirsin)", "green", 2.0)
 			_waiting_for_player_pull = true
 			_emit_player_cards()
 			player_controls_changed.emit(_waiting_for_player_spin, true, rule_mode == RuleMode.SPIN_EVERY_TURN)
 
+		CardType.BEER:
+			if bar_scene and bar_scene.revolver:
+				var ej: Dictionary = bar_scene.revolver.eject_current_chamber()
+				if sound_manager:
+					sound_manager.play_reload()
+				if rule_mode == RuleMode.NO_RESPIN_ESCALATING:
+					remaining_chambers_in_round = maxi(1, remaining_chambers_in_round - 1)
+				if bool(ej.get("was_loaded", false)):
+					toast_requested.emit("BİRA! DOLU MERMİ YERE BOŞALTILDI!", "green", 1.5)
+				else:
+					toast_requested.emit("BİRA! BOŞ HAZNE ATLANDI", "amber", 1.3)
+				if int(ej.get("remaining_bullets", 1)) <= 0:
+					bar_scene.revolver.reload_bullets(initial_bullets)
+					remaining_chambers_in_round = Revolver3D.CHAMBER_COUNT
+					toast_requested.emit("SİLİNDİR BOŞALDI • YENİ MERMİ DOLDURULDU!", "amber", 1.6)
+				_emit_player_cards()
+				_emit_snapshot()
+
 
 func request_player_spin() -> void:
+	if _selecting_target:
+		_exit_target_select_visuals()
 	if is_online_mode:
-		_send_online_player_action("spin", -1)
+		_send_online_player_action("spin", -1, "")
 		return
 	if not _waiting_for_player_spin or not is_match_running:
 		return
@@ -557,7 +716,7 @@ func request_player_spin() -> void:
 
 	if bar_scene and bar_scene.revolver:
 		if sound_manager:
-			sound_manager.play_cylinder_spin(1.15)
+			sound_manager.play_cylinder_spin(1.10)
 		bar_scene.revolver.spin_cylinder(3)
 		await bar_scene.revolver.spin_finished
 		if gen != _match_gen:
@@ -570,11 +729,61 @@ func request_player_spin() -> void:
 
 
 func request_player_pull() -> void:
+	request_player_shoot_self()
+
+
+func request_player_shoot_self() -> void:
+	if _selecting_target:
+		_exit_target_select_visuals()
 	if is_online_mode:
-		_send_online_player_action("pull", -1)
+		_send_online_player_action("pull", -1, OnlineManager.player_id)
 		return
 	if not _waiting_for_player_pull or not is_match_running:
 		return
+	_execute_offline_player_shot(0)
+
+
+func request_player_open_target_select() -> void:
+	if not _waiting_for_player_pull or not is_match_running:
+		return
+	var opponents: Array[Dictionary] = _get_living_opponents_for(local_player_index)
+	if opponents.is_empty():
+		return
+	_selecting_target = true
+	if table_camera:
+		table_camera.focus_target_select()
+	for op in opponents:
+		var idx: int = int(op["index"])
+		var ch: Variant = players[idx].get("character", null)
+		if ch != null and is_instance_valid(ch):
+			(ch as NoirCharacter).set_target_highlight(true)
+	target_selection_changed.emit(true, opponents)
+	toast_requested.emit("MASADAKİ HEDEFİ SEÇ!", "green", 1.6)
+
+
+func request_player_cancel_target_select() -> void:
+	if not _selecting_target:
+		return
+	_exit_target_select_visuals()
+	clear_toast_requested.emit()
+	if table_camera:
+		table_camera.focus_player_turn()
+
+
+func request_player_shoot_target(target_id: String) -> void:
+	if not _waiting_for_player_pull or not is_match_running:
+		return
+	var target_idx: int = _find_player_index_by_id(target_id)
+	if target_idx < 0 or target_idx == local_player_index or not bool(players[target_idx].get("alive", false)):
+		return
+	_exit_target_select_visuals()
+	if is_online_mode:
+		_send_online_player_action("pull", -1, target_id)
+		return
+	_execute_offline_player_shot(target_idx)
+
+
+func _execute_offline_player_shot(target_idx: int) -> void:
 	var gen: int = _match_gen
 	_waiting_for_player_pull = false
 	_waiting_for_player_spin = false
@@ -582,16 +791,28 @@ func request_player_pull() -> void:
 	_emit_player_cards()
 	player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
 
+	var is_self: bool = (target_idx == 0)
+	var target_head: Vector3 = _get_target_head_world_pos(target_idx)
+
 	if bar_scene and bar_scene.revolver:
-		_move_revolver_to(bar_scene.get_player_gun_aim_transform(), 0.30)
+		if is_self:
+			_move_revolver_to(bar_scene.get_player_gun_aim_transform(), 0.28)
+		else:
+			_move_revolver_to(bar_scene.get_player_aim_at_target_transform(target_head), 0.30)
 		bar_scene.revolver.cock_hammer()
 		bar_scene.set_tension_light(true)
 	if sound_manager:
 		sound_manager.play_hammer_cock()
 		sound_manager.start_heartbeat()
 	if table_camera:
-		table_camera.set_tension_zoom(true)
+		if is_self:
+			table_camera.set_tension_zoom(true)
+		else:
+			table_camera.focus_bot(target_head)
+			table_camera.set_tension_zoom(true)
 	tension_vignette_changed.emit(true)
+	if not is_self:
+		toast_requested.emit("HEDEF: %s!" % str(players[target_idx]["name"]).to_upper(), "red", 0.95)
 
 	await get_tree().create_timer(0.30).timeout
 	if gen != _match_gen:
@@ -601,7 +822,7 @@ func request_player_pull() -> void:
 		_tremor_base_transform = bar_scene.revolver.global_transform
 		_tremor_active = true
 
-	await get_tree().create_timer(0.68).timeout
+	await get_tree().create_timer(0.62).timeout
 	_tremor_active = false
 	if table_camera:
 		table_camera.set_tension_zoom(false)
@@ -613,7 +834,7 @@ func request_player_pull() -> void:
 	if gen != _match_gen:
 		return
 
-	await _resolve_trigger_pull(players[current_turn_index], gen)
+	await _resolve_trigger_pull(players[current_turn_index], players[target_idx], gen)
 
 
 func trigger_player_emote(text: String) -> void:
@@ -630,72 +851,119 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 	if table_camera and ch:
 		table_camera.focus_bot(ch.get_head_focus_position())
 
-	# Optional smart Bar Card usage by bot
+	# Smart Bar Card usage by bot (supports all 4 secret cards!)
 	var skip_spin_after_peek: bool = false
+	var bot_known_loaded: int = -1 # -1 unknown, 0 empty, 1 loaded
 	if bar_cards_enabled:
 		var b_cards: Array = bot_data["cards"]
 		if not b_cards.is_empty():
-			if b_cards.has(CardType.WHISKEY) and randf() < 0.24:
+			if b_cards.has(CardType.WHISKEY) and randf() < 0.20:
 				b_cards.erase(CardType.WHISKEY)
 				if sound_manager:
 					sound_manager.play_card_use()
-				toast_requested.emit("%s VİSKİ ile pas geçti!" % str(bot_data["name"]), "amber", 1.3)
+				toast_requested.emit("%s VİSKİ ile pas geçti!" % str(bot_data["name"]), "amber", 1.25)
 				if ch:
-					ch.show_emote("Pas geçiyorum.", 1.6)
-				await get_tree().create_timer(0.95).timeout
+					ch.show_emote("Pas geçiyorum.", 1.5)
+				await get_tree().create_timer(0.85).timeout
 				if gen != _match_gen:
 					return
 				current_turn_index = _get_next_alive_index(current_turn_index)
 				_begin_turn(gen)
 				return
-			elif b_cards.has(CardType.REVERSE) and randf() < 0.22:
-				b_cards.erase(CardType.REVERSE)
-				turn_direction *= -1
+			elif b_cards.has(CardType.HANDCUFFS) and randf() < 0.26:
+				var nxt_i: int = _get_next_alive_index(current_turn_index)
+				if nxt_i >= 0 and nxt_i != current_turn_index and not bool(players[nxt_i].get("handcuffed", false)):
+					b_cards.erase(CardType.HANDCUFFS)
+					players[nxt_i]["handcuffed"] = true
+					if sound_manager:
+						sound_manager.play_card_use()
+					_emit_snapshot()
+					toast_requested.emit("%s -> %s KELEPÇELEDİ!" % [str(bot_data["name"]), str(players[nxt_i]["name"])], "amber", 1.25)
+					await get_tree().create_timer(0.60).timeout
+					if gen != _match_gen:
+						return
+			elif b_cards.has(CardType.BEER) and randf() < 0.28 and bar_scene and bar_scene.revolver:
+				b_cards.erase(CardType.BEER)
+				var ej: Dictionary = bar_scene.revolver.eject_current_chamber()
 				if sound_manager:
 					sound_manager.play_card_use()
+					sound_manager.play_reload()
+				if rule_mode == RuleMode.NO_RESPIN_ESCALATING:
+					remaining_chambers_in_round = maxi(1, remaining_chambers_in_round - 1)
+				if bool(ej.get("was_loaded", false)):
+					toast_requested.emit("%s BİRA ile dolu mermiyi attı!" % str(bot_data["name"]), "amber", 1.25)
+				else:
+					toast_requested.emit("%s BİRA ile boş hazneyi atladı." % str(bot_data["name"]), "amber", 1.1)
+				if int(ej.get("remaining_bullets", 1)) <= 0:
+					bar_scene.revolver.reload_bullets(initial_bullets)
+					remaining_chambers_in_round = Revolver3D.CHAMBER_COUNT
 				_emit_snapshot()
-				toast_requested.emit("%s TERS YÖN oynadı!" % str(bot_data["name"]), "amber", 1.2)
-				await get_tree().create_timer(0.65).timeout
+				await get_tree().create_timer(0.60).timeout
 				if gen != _match_gen:
 					return
-			elif b_cards.has(CardType.MAGNIFIER) and randf() < 0.38:
+			elif b_cards.has(CardType.MAGNIFIER) and randf() < 0.40:
 				b_cards.erase(CardType.MAGNIFIER)
 				if sound_manager:
 					sound_manager.play_card_use()
 				toast_requested.emit("%s BÜYÜTEÇ ile yuvaya baktı..." % str(bot_data["name"]), "amber", 1.15)
-				if bar_scene and bar_scene.revolver and not bar_scene.revolver.is_current_chamber_loaded():
+				if bar_scene and bar_scene.revolver:
+					var is_l: bool = bar_scene.revolver.is_current_chamber_loaded()
+					bot_known_loaded = 1 if is_l else 0
 					skip_spin_after_peek = true
 					if ch:
-						ch.show_emote("Sorun yok...", 1.5)
-				await get_tree().create_timer(0.65).timeout
+						ch.show_emote("İlginç..." if is_l else "Sorun yok...", 1.4)
+				await get_tree().create_timer(0.60).timeout
 				if gen != _match_gen:
 					return
 
-	# Bot physically raises articulated right arm to grab revolver from table
+	# Bot grabs revolver from table
 	if ch:
-		ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.42)
-		_move_revolver_to(ch.get_gun_socket_transform(), 0.40)
-	await get_tree().create_timer(0.44).timeout
+		ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.38)
+		_move_revolver_to(ch.get_gun_socket_transform(), 0.36)
+	await get_tree().create_timer(0.40).timeout
 	if gen != _match_gen:
 		return
 
-	# Lock revolver strictly to bot's gloved hand socket (ZERO floating!)
 	_attached_bot = ch
 
 	if rule_mode == RuleMode.SPIN_EVERY_TURN and not skip_spin_after_peek and bar_scene and bar_scene.revolver:
 		if sound_manager:
-			sound_manager.play_cylinder_spin(1.15)
+			sound_manager.play_cylinder_spin(1.10)
 		bar_scene.revolver.spin_cylinder(3)
 		await bar_scene.revolver.spin_finished
 		if gen != _match_gen:
 			return
-		await get_tree().create_timer(0.20).timeout
+		await get_tree().create_timer(0.18).timeout
 		if gen != _match_gen:
 			return
 
-	# Bot raises articulated arm to temple & cocks hammer
+	# Choose target: Self OR Another Living Player!
+	var target_idx: int = current_turn_index
+	var opponents: Array[Dictionary] = _get_living_opponents_for(current_turn_index)
+	if not opponents.is_empty():
+		if bot_known_loaded == 1:
+			target_idx = int((opponents.pick_random() as Dictionary)["index"])
+		elif bot_known_loaded == 0:
+			target_idx = current_turn_index
+		else:
+			var loaded_c: int = bar_scene.revolver.get_loaded_count() if (bar_scene and bar_scene.revolver) else 1
+			var denom_c: int = Revolver3D.CHAMBER_COUNT if rule_mode == RuleMode.SPIN_EVERY_TURN else maxi(1, remaining_chambers_in_round)
+			var shoot_other_chance: float = 0.54 if (float(loaded_c) / float(denom_c) >= 0.33) else 0.38
+			if randf() < shoot_other_chance:
+				target_idx = int((opponents.pick_random() as Dictionary)["index"])
+
+	var is_shooting_self: bool = (target_idx == current_turn_index)
 	if ch:
-		ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TEMPLE, 0.36)
+		if is_shooting_self:
+			ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TEMPLE, 0.34)
+		else:
+			var tgt_pos: Vector3 = _get_target_head_world_pos(target_idx)
+			ch.set_aim_target_world(tgt_pos)
+			ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TARGET, 0.36)
+			if target_idx == local_player_index:
+				toast_requested.emit("%s SANA NİŞAN ALDI!" % str(bot_data["name"]).to_upper(), "red", 1.0)
+			else:
+				toast_requested.emit("%s -> %s HEDEF ALDI!" % [str(bot_data["name"]).to_upper(), str(players[target_idx]["name"]).to_upper()], "amber", 1.0)
 	if bar_scene and bar_scene.revolver:
 		bar_scene.revolver.cock_hammer()
 		bar_scene.set_tension_light(true)
@@ -703,7 +971,7 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 		sound_manager.play_hammer_cock()
 		sound_manager.start_heartbeat()
 
-	await get_tree().create_timer(0.75).timeout
+	await get_tree().create_timer(0.72).timeout
 	if bar_scene:
 		bar_scene.set_tension_light(false)
 	if sound_manager:
@@ -711,15 +979,18 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 	if gen != _match_gen:
 		return
 
-	await _resolve_trigger_pull(bot_data, gen)
+	await _resolve_trigger_pull(bot_data, players[target_idx], gen)
 
 
-func _resolve_trigger_pull(actor: Dictionary, gen: int) -> void:
+func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> void:
 	if gen != _match_gen or not bar_scene or not bar_scene.revolver:
 		return
 
 	var rev: Revolver3D = bar_scene.revolver
 	var is_live: bool = rev.is_current_chamber_loaded()
+	var is_self: bool = (str(actor["id"]) == str(target["id"]))
+	var target_is_local: bool = (int(target["seat_index"]) == local_player_index)
+	var actor_is_local: bool = (int(actor["seat_index"]) == local_player_index)
 
 	if not is_live:
 		rev.play_dry_fire()
@@ -734,27 +1005,33 @@ func _resolve_trigger_pull(actor: Dictionary, gen: int) -> void:
 
 		_emit_snapshot()
 
-		if not actor["is_bot"]:
-			toast_requested.emit("BOŞ! KURTULDUN", "green", 0.90)
+		if is_self:
+			if actor_is_local:
+				toast_requested.emit("BOŞ! KURTULDUN", "green", 0.90)
+			else:
+				toast_requested.emit("BOŞ! %s KURTULDU" % str(actor["name"]).to_upper(), "green", 0.85)
+				if int(actor["dry_fires"]) >= 2 and randf() < 0.45 and actor["character"]:
+					(actor["character"] as NoirCharacter).show_emote(BOT_SURVIVE_REACTIONS.pick_random(), 1.9)
 		else:
-			toast_requested.emit("BOŞ! %s KURTULDU" % str(actor["name"]).to_upper(), "green", 0.85)
-			if int(actor["dry_fires"]) >= 2 and randf() < 0.45 and actor["character"]:
-				(actor["character"] as NoirCharacter).show_emote(BOT_SURVIVE_REACTIONS.pick_random(), 1.9)
+			if target_is_local:
+				toast_requested.emit("BOŞ TIKLADI! UCUZ YIRTTIN!", "green", 1.0)
+			else:
+				toast_requested.emit("BOŞ! %s KURTULDU!" % str(target["name"]).to_upper(), "green", 0.95)
+				if target["character"]:
+					(target["character"] as NoirCharacter).show_emote(BOT_SURVIVE_REACTIONS.pick_random(), 1.8)
 
-		await get_tree().create_timer(0.68).timeout
+		await get_tree().create_timer(0.66).timeout
 		if gen != _match_gen:
 			return
 
-		# Return bot arm cleanly to table rest & place revolver on table
 		if actor["character"]:
-			(actor["character"] as NoirCharacter).set_arm_pose(NoirCharacter.ArmPose.REST, 0.34)
-		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.34)
+			(actor["character"] as NoirCharacter).set_arm_pose(NoirCharacter.ArmPose.REST, 0.32)
+		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.32)
 
-		await get_tree().create_timer(0.38).timeout
+		await get_tree().create_timer(0.36).timeout
 		if gen != _match_gen:
 			return
 
-		# Clear previous turn's dry-fire toast cleanly BEFORE next player's turn starts!
 		clear_toast_requested.emit()
 
 		# Escalating Table rule: every 6 dry fires, add +1 live bullet!
@@ -765,44 +1042,52 @@ func _resolve_trigger_pull(actor: Dictionary, gen: int) -> void:
 					sound_manager.play_reload()
 				toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.45)
 				_emit_snapshot()
-				await get_tree().create_timer(0.95).timeout
+				await get_tree().create_timer(0.90).timeout
 				if gen != _match_gen:
 					return
 
 		current_turn_index = _get_next_alive_index(current_turn_index)
 		_begin_turn(gen)
 	else:
-		# LIVE BULLET FIRED!
+		# LIVE BULLET FIRED! Target is eliminated!
 		rev.play_live_shot()
 		if sound_manager:
 			sound_manager.play_gunshot()
 		if table_camera:
-			table_camera.trigger_shake(0.46, 0.085 if not actor["is_bot"] else 0.055)
+			table_camera.trigger_shake(0.46, 0.085 if target_is_local else 0.055)
 
-		actor["alive"] = false
-		if actor["character"]:
-			# Drop revolver immediately onto table so it NEVER floats above the eliminated bot!
-			_drop_revolver_to_table()
-			(actor["character"] as NoirCharacter).play_eliminate_animation()
-			toast_requested.emit("%s ELENDİ!" % str(actor["name"]).to_upper(), "red", 1.6)
+		target["alive"] = false
+		target["handcuffed"] = false
+		target["cards"] = []
+
+		if actor["character"] and not is_self:
+			(actor["character"] as NoirCharacter).set_arm_pose(NoirCharacter.ArmPose.REST, 0.32)
+
+		_drop_revolver_to_table()
+
+		if target["character"]:
+			(target["character"] as NoirCharacter).play_eliminate_animation()
+			if is_self:
+				toast_requested.emit("%s ELENDİ!" % str(target["name"]).to_upper(), "red", 1.6)
+			else:
+				toast_requested.emit("%s, %s'İ VURDU — ELENDİ!" % [str(actor["name"]).to_upper(), str(target["name"]).to_upper()], "red", 1.65)
 			_trigger_random_bot_reaction(BOT_ELIM_REACTIONS)
 		else:
-			# Local player eliminated: crimson screen flash + hide unused cards + single clean Spectator strip!
+			# Local player eliminated (either self-shot or shot by another!)
 			player_hit_flash_requested.emit()
 			player_cards_updated.emit([], false)
 			spectator_mode_changed.emit(true)
-			_drop_revolver_to_table()
 
 		_emit_snapshot()
 
-		await get_tree().create_timer(1.30).timeout
+		await get_tree().create_timer(1.25).timeout
 		if gen != _match_gen:
 			return
 
 		if table_camera:
 			table_camera.focus_table_overview()
 
-		await get_tree().create_timer(0.65).timeout
+		await get_tree().create_timer(0.60).timeout
 		if gen != _match_gen:
 			return
 
@@ -810,7 +1095,7 @@ func _resolve_trigger_pull(actor: Dictionary, gen: int) -> void:
 			_finish_match()
 			return
 
-		# Reload fresh bullets & deal 1 new Bar Card to survivors for next round
+		# Reload fresh bullets & deal +1 secret card (up to 3 max) to every survivor
 		round_number += 1
 		dry_fires_since_escalation = 0
 		remaining_chambers_in_round = Revolver3D.CHAMBER_COUNT
@@ -818,19 +1103,19 @@ func _resolve_trigger_pull(actor: Dictionary, gen: int) -> void:
 		if sound_manager:
 			sound_manager.play_reload()
 		if bar_cards_enabled:
-			_deal_round_cards()
+			_deal_cards_to_alive(1)
 			_emit_player_cards()
 
-		toast_requested.emit("TUR %d • YENİ MERMİ DOLDURULDU" % round_number, "amber", 1.35)
+		toast_requested.emit("TUR %d • YENİ MERMİ & +1 KART" % round_number, "amber", 1.35)
 		_emit_snapshot()
 
-		await get_tree().create_timer(0.95).timeout
+		await get_tree().create_timer(0.90).timeout
 		if gen != _match_gen:
 			return
 
 		if rule_mode == RuleMode.NO_RESPIN_ESCALATING:
 			if sound_manager:
-				sound_manager.play_cylinder_spin(1.15)
+				sound_manager.play_cylinder_spin(1.10)
 			rev.spin_cylinder(2)
 			await rev.spin_finished
 			if gen != _match_gen:
@@ -854,6 +1139,7 @@ func _finish_match() -> void:
 	is_match_running = false
 	_attached_bot = null
 	_player_can_use_cards = false
+	_exit_target_select_visuals()
 	_set_active_bot_flag(-1)
 	_emit_player_cards()
 	player_controls_changed.emit(false, false, false)
@@ -885,7 +1171,7 @@ func _finish_match() -> void:
 
 
 # ==============================================================================
-# ONLINE MULTIPLAYER MODE (HOST-AUTHORITATIVE REST SYNC)
+# ONLINE MULTIPLAYER MODE (PREDICTIVE SYNC + OPTIMISTIC LOCAL EXECUTION)
 # ==============================================================================
 
 func enter_online_lobby(room_data: Dictionary) -> void:
@@ -902,6 +1188,8 @@ func enter_online_lobby(room_data: Dictionary) -> void:
 	_waiting_for_player_spin = false
 	_waiting_for_player_pull = false
 	_player_can_use_cards = false
+	_exit_target_select_visuals()
+	_clear_optimistic_state()
 	_tremor_active = false
 	_attached_bot = null
 	_afk_active = false
@@ -912,10 +1200,13 @@ func enter_online_lobby(room_data: Dictionary) -> void:
 	if sound_manager:
 		sound_manager.stop_heartbeat()
 	if bar_scene:
+		bar_scene.hide_character_preview()
 		bar_scene.set_tension_light(false)
 		if bar_scene.revolver:
+			bar_scene.revolver.cancel_optimistic_spin()
 			_move_revolver_to(bar_scene.get_table_gun_transform(), 0.35)
 	if table_camera:
+		table_camera.set_tension_zoom(false)
 		table_camera.focus_table_overview()
 
 	tension_vignette_changed.emit(false)
@@ -949,11 +1240,15 @@ func _sync_lobby_3d_seats(room_data: Dictionary) -> void:
 		var p_idx: int = (my_idx + k) % active_list.size()
 		var p: Dictionary = active_list[p_idx]
 		var vs: int = visual_seats[k] if k < visual_seats.size() else k
+		var ready_tag: String = " ✓" if bool(p.get("ready", false)) else ""
 		specs.append({
 			"player_id": str(p["id"]),
 			"visual_seat": vs,
-			"name": str(p["name"]),
-			"appearance": int(p["appearance"]),
+			"name": "%s%s" % [str(p["name"]), ready_tag],
+			"appearance": int(p.get("appearance", 0)),
+			"hat": int(p.get("hat", int(p.get("appearance", 0)) % 4)),
+			"glasses": bool(p.get("glasses", false)),
+			"coat": int(p.get("coat", int(p.get("appearance", 0)))),
 		})
 
 	_online_char_map = bar_scene.sync_remote_characters(specs)
@@ -1045,6 +1340,7 @@ func sync_online_room(room_data: Dictionary) -> void:
 					inp_pid,
 					str(inp.get("type", "")),
 					int(inp.get("card_slot", -1)),
+					str(inp.get("target_id", "")),
 					false
 				)
 
@@ -1064,6 +1360,8 @@ func _begin_new_online_match_local(new_match_id: int, running: bool) -> void:
 	_waiting_for_player_spin = false
 	_waiting_for_player_pull = false
 	_player_can_use_cards = false
+	_exit_target_select_visuals()
+	_clear_optimistic_state()
 	_tremor_active = false
 	_attached_bot = null
 	_afk_active = false
@@ -1076,7 +1374,10 @@ func _begin_new_online_match_local(new_match_id: int, running: bool) -> void:
 	if sound_manager:
 		sound_manager.stop_heartbeat()
 	if bar_scene:
+		bar_scene.hide_character_preview()
 		bar_scene.set_tension_light(false)
+		if bar_scene.revolver:
+			bar_scene.revolver.cancel_optimistic_spin()
 	tension_vignette_changed.emit(false)
 	clear_toast_requested.emit()
 	afk_timer_updated.emit(false, 0, false)
@@ -1124,6 +1425,7 @@ func host_return_to_lobby() -> void:
 		"status": "lobby",
 		"game": null,
 		"input": null,
+		"event_queue": null,
 	})
 	var lobby_copy: Dictionary = _online_room_data.duplicate(true)
 	lobby_copy["status"] = "lobby"
@@ -1150,6 +1452,15 @@ func _array_to_int_array(raw: Variant) -> Array[int]:
 	return out
 
 
+func _deal_random_hand(cards_on: bool, count: int) -> Array[int]:
+	var out: Array[int] = []
+	if not cards_on:
+		return out
+	for _i in range(mini(count, MAX_CARDS_COUNT)):
+		out.append(randi() % CARD_TYPE_COUNT)
+	return out
+
+
 func host_start_online_match(room_data: Dictionary) -> bool:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
 		return false
@@ -1165,42 +1476,53 @@ func host_start_online_match(room_data: Dictionary) -> bool:
 
 	var active_humans: Array[Dictionary] = OnlineManager.get_active_players_sorted(room_data)
 	var roster: Array[Dictionary] = []
-	var used_appearances: Array[int] = []
+	var used_coats: Array[int] = []
 
 	for p in active_humans:
 		if roster.size() >= max_seats:
 			break
-		var app: int = clampi(int(p.get("appearance", 0)), 0, 5)
-		used_appearances.append(app)
+		var c_tone: int = clampi(int(p.get("coat", int(p.get("appearance", 0)))), 0, 5)
+		var h_style: int = clampi(int(p.get("hat", c_tone % 4)), 0, 3)
+		var g_on: bool = bool(p.get("glasses", h_style == 2))
+		used_coats.append(c_tone)
 		roster.append({
 			"id": str(p["id"]),
 			"name": str(p["name"]),
-			"appearance": app,
+			"appearance": c_tone,
+			"hat": h_style,
+			"glasses": g_on,
+			"coat": c_tone,
 			"is_bot": false,
 			"alive": true,
+			"handcuffed": false,
 			"dry_fires": 0,
-			"cards": [randi() % 3] if cards_on else [],
+			"cards": _deal_random_hand(cards_on, INITIAL_CARDS_COUNT),
 		})
 
 	if fill_bots:
 		var bot_idx: int = 0
 		while roster.size() < max_seats:
 			var b_name: String = ONLINE_BOT_NAMES[bot_idx % ONLINE_BOT_NAMES.size()]
-			var b_app: int = bot_idx % NoirCharacter.APPEARANCE_PRESETS.size()
-			for try_a in range(NoirCharacter.APPEARANCE_PRESETS.size()):
-				var cand_a: int = (bot_idx + try_a) % NoirCharacter.APPEARANCE_PRESETS.size()
-				if not used_appearances.has(cand_a):
-					b_app = cand_a
+			var b_coat: int = bot_idx % NoirCharacter.COAT_TONES.size()
+			for try_c in range(NoirCharacter.COAT_TONES.size()):
+				var cand_c: int = (bot_idx + try_c) % NoirCharacter.COAT_TONES.size()
+				if not used_coats.has(cand_c):
+					b_coat = cand_c
 					break
-			used_appearances.append(b_app)
+			used_coats.append(b_coat)
+			var b_hat: int = bot_idx % 4
 			roster.append({
 				"id": "bot_%d" % bot_idx,
 				"name": b_name,
-				"appearance": b_app,
+				"appearance": b_coat,
+				"hat": b_hat,
+				"glasses": (b_hat == 2),
+				"coat": b_coat,
 				"is_bot": true,
 				"alive": true,
+				"handcuffed": false,
 				"dry_fires": 0,
-				"cards": [randi() % 3] if cards_on else [],
+				"cards": _deal_random_hand(cards_on, INITIAL_CARDS_COUNT),
 			})
 			bot_idx += 1
 
@@ -1251,12 +1573,25 @@ func host_start_online_match(room_data: Dictionary) -> bool:
 		"match_id": new_match_id,
 		"game": _host_game_state.duplicate(true),
 		"input": null,
+		"event_seq": 1,
+		"event_queue": {
+			"e_1": {"seq": 1, "action": "match_start", "actor_id": OnlineManager.player_id, "target_id": ""}
+		},
 	})
 	_enqueue_online_game_state(_host_game_state.duplicate(true))
 	return true
 
 
 func _host_push_state(status_override: String = "playing") -> void:
+	var ev_raw: Variant = _host_game_state.get("last_event", {})
+	var ev: Dictionary = ev_raw if ev_raw is Dictionary else {}
+	var aid: int = int(_host_game_state.get("action_id", 0))
+	OnlineManager.push_lightweight_event(
+		str(ev.get("type", "state")),
+		str(ev.get("actor_id", "")),
+		str(ev.get("target_id", "")),
+		aid
+	)
 	var patch: Dictionary = {
 		"status": status_override,
 		"game": _host_game_state.duplicate(true),
@@ -1276,6 +1611,27 @@ func _host_emit_turn_start(next_idx: int) -> void:
 		if next_idx < 0:
 			return
 
+	var actor: Dictionary = roster[next_idx] as Dictionary
+
+	# If next player is handcuffed (KELEPÇE), emit handcuff_skip and advance!
+	if bool(actor.get("handcuffed", false)):
+		actor["handcuffed"] = false
+		roster[next_idx] = actor
+		_host_game_state["roster"] = roster
+		var aid_skip: int = int(_host_game_state.get("action_id", 0)) + 1
+		_host_game_state["action_id"] = aid_skip
+		_host_game_state["phase"] = "animating"
+		_host_game_state["current_turn_index"] = next_idx
+		_host_game_state["last_event"] = {
+			"action_id": aid_skip,
+			"type": "handcuff_skip",
+			"actor_index": next_idx,
+			"actor_id": str(actor.get("id", "")),
+			"actor_name": str(actor.get("name", "Oyuncu")),
+		}
+		_host_push_state("playing")
+		return
+
 	var aid: int = int(_host_game_state.get("action_id", 0)) + 1
 	var tok: int = int(_host_game_state.get("turn_token", 0)) + 1
 	_host_game_state["action_id"] = aid
@@ -1286,7 +1642,6 @@ func _host_emit_turn_start(next_idx: int) -> void:
 	_host_game_state["has_spun_this_turn"] = false
 	_host_game_state["peeked_this_turn"] = false
 
-	var actor: Dictionary = roster[next_idx] as Dictionary
 	_host_game_state["last_event"] = {
 		"action_id": aid,
 		"type": "turn_start",
@@ -1314,7 +1669,56 @@ func _host_emit_match_end(winner_id: String, winner_name: String) -> void:
 	_host_push_state("ended")
 
 
-func _send_online_player_action(action_type: String, card_slot: int) -> void:
+func _start_optimistic_local_feedback(action_type: String, target_id: String) -> void:
+	# Optimistic Local Execution: instant animations & sound on local press without waiting for network RTT!
+	if action_type == "spin":
+		_optimistic_spin_active = true
+		if bar_scene and bar_scene.revolver:
+			bar_scene.revolver.begin_optimistic_spin()
+		if sound_manager:
+			sound_manager.play_cylinder_spin(1.0)
+	elif action_type == "pull":
+		_optimistic_aim_active = true
+		_optimistic_aim_target_id = target_id
+		var is_self: bool = (target_id.is_empty() or target_id == OnlineManager.player_id)
+		var tgt_idx: int = local_player_index if is_self else _find_player_index_by_id(target_id)
+		if bar_scene and bar_scene.revolver:
+			if is_self:
+				_move_revolver_to(bar_scene.get_player_gun_aim_transform(), 0.26)
+			else:
+				_move_revolver_to(bar_scene.get_player_aim_at_target_transform(_get_target_head_world_pos(tgt_idx)), 0.28)
+			bar_scene.revolver.cock_hammer()
+			bar_scene.set_tension_light(true)
+		if sound_manager:
+			sound_manager.play_hammer_cock()
+			sound_manager.start_heartbeat()
+		if table_camera:
+			if not is_self and tgt_idx >= 0:
+				table_camera.focus_bot(_get_target_head_world_pos(tgt_idx))
+			table_camera.set_tension_zoom(true)
+		tension_vignette_changed.emit(true)
+	elif action_type == "card":
+		if sound_manager:
+			sound_manager.play_card_use()
+
+
+func _rollback_optimistic_feedback() -> void:
+	if _optimistic_spin_active and bar_scene and bar_scene.revolver:
+		bar_scene.revolver.cancel_optimistic_spin()
+	if _optimistic_aim_active:
+		if bar_scene:
+			bar_scene.set_tension_light(false)
+			_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.24)
+		if table_camera:
+			table_camera.set_tension_zoom(false)
+			table_camera.focus_player_turn()
+		if sound_manager:
+			sound_manager.stop_heartbeat()
+		tension_vignette_changed.emit(false)
+	_clear_optimistic_state()
+
+
+func _send_online_player_action(action_type: String, card_slot: int, target_id: String = "") -> void:
 	if not is_online_mode or not is_match_running:
 		return
 	if _online_phase != "waiting_input" or current_turn_index != local_player_index:
@@ -1325,6 +1729,15 @@ func _send_online_player_action(action_type: String, card_slot: int) -> void:
 		return
 	if action_type == "card" and not _player_can_use_cards:
 		return
+
+	# Local pre-check for KELEPÇE so we don't optimistically consume if next player already handcuffed
+	if action_type == "card" and local_player_index >= 0 and local_player_index < players.size():
+		var local_cards: Array = players[local_player_index].get("cards", [])
+		if card_slot >= 0 and card_slot < local_cards.size() and int(local_cards[card_slot]) == CardType.HANDCUFFS:
+			var next_i: int = _get_next_alive_index(current_turn_index)
+			if next_i >= 0 and bool(players[next_i].get("handcuffed", false)):
+				toast_requested.emit("%s zaten kelepçeli!" % str(players[next_i]["name"]), "amber", 1.1)
+				return
 
 	var prev_spin: bool = _waiting_for_player_spin
 	var prev_pull: bool = _waiting_for_player_pull
@@ -1338,15 +1751,19 @@ func _send_online_player_action(action_type: String, card_slot: int) -> void:
 	player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
 
 	if OnlineManager.is_host:
-		_host_handle_action(OnlineManager.player_id, action_type, card_slot, false)
+		_host_handle_action(OnlineManager.player_id, action_type, card_slot, target_id, false)
 	else:
+		# Guest: kick off instant Optimistic Local Execution while sending over REST!
+		_start_optimistic_local_feedback(action_type, target_id)
 		OnlineManager.send_player_input(
 			_online_match_id,
 			sent_token,
 			action_type,
 			card_slot,
+			target_id,
 			func(ok: bool) -> void:
 				if not ok and is_online_mode and is_match_running and _online_phase == "waiting_input" and _online_turn_token == sent_token:
+					_rollback_optimistic_feedback()
 					_waiting_for_player_spin = prev_spin
 					_waiting_for_player_pull = prev_pull
 					_player_can_use_cards = prev_cards
@@ -1356,7 +1773,7 @@ func _send_online_player_action(action_type: String, card_slot: int) -> void:
 		)
 
 
-func _host_handle_action(actor_id: String, action_type: String, card_slot: int, auto_afk: bool = false) -> void:
+func _host_handle_action(actor_id: String, action_type: String, card_slot: int, target_id: String = "", auto_afk: bool = false) -> void:
 	if not OnlineManager.is_host or not is_online_mode or not is_match_running:
 		return
 	if str(_host_game_state.get("phase", "")) != "waiting_input":
@@ -1377,6 +1794,7 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 	var loaded: Array[int] = _array_to_int_array(_host_game_state.get("loaded_chambers", []))
 	var cur_chamber: int = int(_host_game_state.get("current_chamber", 0))
 	var actor_name: String = str(actor.get("name", "Oyuncu"))
+	var dir_val: int = int(_host_game_state.get("turn_direction", 1))
 
 	if action_type == "card":
 		if not cards_on:
@@ -1386,6 +1804,38 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 		if card_slot < 0 or card_slot >= c_arr.size():
 			return
 		var ctype: int = int(c_arr[card_slot])
+
+		if ctype == CardType.HANDCUFFS:
+			var next_idx: int = _get_next_alive_in_roster(roster, active_idx, dir_val)
+			if next_idx < 0 or next_idx == active_idx:
+				return
+			var next_p: Dictionary = roster[next_idx] as Dictionary
+			if bool(next_p.get("handcuffed", false)):
+				return
+			c_arr.remove_at(card_slot)
+			actor["cards"] = c_arr
+			roster[active_idx] = actor
+			next_p["handcuffed"] = true
+			roster[next_idx] = next_p
+			_host_game_state["roster"] = roster
+			var aid_h: int = int(_host_game_state.get("action_id", 0)) + 1
+			var tok_h: int = int(_host_game_state.get("turn_token", 0)) + 1
+			_host_game_state["action_id"] = aid_h
+			_host_game_state["turn_token"] = tok_h
+			_host_game_state["phase"] = "waiting_input"
+			_host_game_state["last_event"] = {
+				"action_id": aid_h,
+				"type": "card_handcuffs",
+				"actor_index": active_idx,
+				"actor_id": actor_id,
+				"actor_name": actor_name,
+				"target_index": next_idx,
+				"target_id": str(next_p.get("id", "")),
+				"target_name": str(next_p.get("name", "Oyuncu")),
+			}
+			_host_push_state("playing")
+			return
+
 		c_arr.remove_at(card_slot)
 		actor["cards"] = c_arr
 		roster[active_idx] = actor
@@ -1405,16 +1855,6 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"actor_id": actor_id,
 				"actor_name": actor_name,
 			}
-		elif ctype == CardType.REVERSE:
-			_host_game_state["turn_direction"] = int(_host_game_state.get("turn_direction", 1)) * -1
-			_host_game_state["phase"] = "waiting_input"
-			_host_game_state["last_event"] = {
-				"action_id": aid,
-				"type": "card_reverse",
-				"actor_index": active_idx,
-				"actor_id": actor_id,
-				"actor_name": actor_name,
-			}
 		elif ctype == CardType.MAGNIFIER:
 			var peek_loaded: bool = loaded.has(cur_chamber)
 			_host_game_state["peeked_this_turn"] = true
@@ -1426,6 +1866,30 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"actor_id": actor_id,
 				"actor_name": actor_name,
 				"peek_loaded": peek_loaded,
+			}
+		elif ctype == CardType.BEER:
+			var was_loaded: bool = loaded.has(cur_chamber)
+			if was_loaded:
+				loaded.erase(cur_chamber)
+			var next_ch: int = (cur_chamber + 1) % Revolver3D.CHAMBER_COUNT
+			if r_mode == RuleMode.NO_RESPIN_ESCALATING:
+				_host_game_state["remaining_chambers"] = maxi(1, int(_host_game_state.get("remaining_chambers", 6)) - 1)
+			var auto_reloaded: bool = false
+			if loaded.is_empty():
+				loaded = _pick_random_loaded_chambers(init_bullets)
+				_host_game_state["remaining_chambers"] = Revolver3D.CHAMBER_COUNT
+				auto_reloaded = true
+			_host_game_state["loaded_chambers"] = loaded
+			_host_game_state["current_chamber"] = next_ch
+			_host_game_state["phase"] = "waiting_input"
+			_host_game_state["last_event"] = {
+				"action_id": aid,
+				"type": "card_beer",
+				"actor_index": active_idx,
+				"actor_id": actor_id,
+				"actor_name": actor_name,
+				"ejected_loaded": was_loaded,
+				"auto_reloaded": auto_reloaded,
 			}
 		_host_push_state("playing")
 		return
@@ -1468,6 +1932,18 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 			else:
 				return
 
+		# Resolve target player (default self if empty or invalid)
+		var tgt_idx: int = active_idx
+		if not target_id.is_empty() and target_id != actor_id:
+			for ri in range(roster.size()):
+				var rp: Dictionary = roster[ri] as Dictionary
+				if str(rp.get("id", "")) == target_id and bool(rp.get("alive", false)):
+					tgt_idx = ri
+					break
+		var tgt_dict: Dictionary = roster[tgt_idx] as Dictionary
+		var resolved_target_id: String = str(tgt_dict.get("id", actor_id))
+		var resolved_target_name: String = str(tgt_dict.get("name", actor_name))
+
 		var loaded_before: Array[int] = loaded.duplicate()
 		var fired_chamber: int = cur_chamber
 		var is_live: bool = loaded.has(fired_chamber)
@@ -1501,7 +1977,7 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 			_host_game_state["dry_fires_since_escalation"] = dry_since_esc
 
 			var survive_react: String = ""
-			if bool(actor.get("is_bot", false)) and int(actor["dry_fires"]) >= 2 and randf() < 0.45:
+			if bool(tgt_dict.get("is_bot", false)) and randf() < 0.45:
 				survive_react = BOT_SURVIVE_REACTIONS.pick_random()
 
 			_host_game_state["last_event"] = {
@@ -1510,6 +1986,9 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"actor_index": active_idx,
 				"actor_id": actor_id,
 				"actor_name": actor_name,
+				"target_index": tgt_idx,
+				"target_id": resolved_target_id,
+				"target_name": resolved_target_name,
 				"auto_afk": auto_afk,
 				"auto_spun": auto_spun,
 				"spin_chamber": spin_ch,
@@ -1519,9 +1998,10 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"survive_reaction": survive_react,
 			}
 		else:
-			actor["alive"] = false
-			actor["cards"] = []
-			roster[active_idx] = actor
+			tgt_dict["alive"] = false
+			tgt_dict["handcuffed"] = false
+			tgt_dict["cards"] = []
+			roster[tgt_idx] = tgt_dict
 
 			var alive_bot_ids: Array[String] = []
 			var alive_indices: Array[int] = []
@@ -1559,14 +2039,15 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				_host_game_state["loaded_chambers"] = fresh_loaded
 				next_round_chamber = (randi() % Revolver3D.CHAMBER_COUNT) if r_mode == RuleMode.NO_RESPIN_ESCALATING else 0
 				_host_game_state["current_chamber"] = next_round_chamber
+				# Deal +1 secret card (up to 3 max) to every survivor!
 				if cards_on:
 					for i in range(roster.size()):
 						var rd2: Dictionary = roster[i] as Dictionary
 						if bool(rd2.get("alive", false)):
 							var rc_raw: Variant = rd2.get("cards", [])
 							var rc: Array = rc_raw if rc_raw is Array else []
-							if rc.size() < 2:
-								rc.append(randi() % 3)
+							if rc.size() < MAX_CARDS_COUNT:
+								rc.append(randi() % CARD_TYPE_COUNT)
 								rd2["cards"] = rc
 								roster[i] = rd2
 				reloaded = true
@@ -1578,6 +2059,9 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"actor_index": active_idx,
 				"actor_id": actor_id,
 				"actor_name": actor_name,
+				"target_index": tgt_idx,
+				"target_id": resolved_target_id,
+				"target_name": resolved_target_name,
 				"auto_afk": auto_afk,
 				"auto_spun": auto_spun,
 				"spin_chamber": spin_ch,
@@ -1602,7 +2086,6 @@ func handle_guest_disconnected(pid: String, pname: String) -> void:
 		OnlineManager.remove_player_from_lobby(pid)
 		toast_requested.emit("%s lobiden ayrıldı." % pname, "amber", 1.8)
 		return
-	# Mark disconnected guest as left even if match already ended (prevents ghost players in rematch)
 	OnlineManager.mark_player_left_by_host(pid)
 	if not is_match_running:
 		return
@@ -1647,7 +2130,7 @@ func _host_run_online_bot_turn(gen: int) -> void:
 		return
 	_host_bot_thinking = true
 	var my_token: int = int(_host_game_state.get("turn_token", 0))
-	await get_tree().create_timer(0.65).timeout
+	await get_tree().create_timer(0.55).timeout
 	if gen != _match_gen or not is_match_running or str(_host_game_state.get("phase", "")) != "waiting_input":
 		_host_bot_thinking = false
 		return
@@ -1664,28 +2147,36 @@ func _host_run_online_bot_turn(gen: int) -> void:
 
 	var bot_id: String = str(bot.get("id", ""))
 	var skip_spin: bool = false
+	var bot_known_loaded: int = -1
 	if bool(_host_game_state.get("bar_cards_enabled", true)):
 		var bc_raw: Variant = bot.get("cards", [])
 		var bc: Array = bc_raw if bc_raw is Array else []
 		if not bc.is_empty():
 			var w_idx: int = bc.find(CardType.WHISKEY)
-			var r_idx: int = bc.find(CardType.REVERSE)
+			var h_idx: int = bc.find(CardType.HANDCUFFS)
+			var b_idx: int = bc.find(CardType.BEER)
 			var m_idx: int = bc.find(CardType.MAGNIFIER)
-			if w_idx >= 0 and randf() < 0.24:
-				_host_handle_action(bot_id, "card", w_idx, false)
+			if w_idx >= 0 and randf() < 0.20:
+				_host_handle_action(bot_id, "card", w_idx, "", false)
 				_host_bot_thinking = false
 				return
-			elif r_idx >= 0 and randf() < 0.22:
-				_host_handle_action(bot_id, "card", r_idx, false)
+			elif h_idx >= 0 and randf() < 0.25:
+				var nxt_i: int = _get_next_alive_in_roster(roster, active_idx, int(_host_game_state.get("turn_direction", 1)))
+				if nxt_i >= 0 and nxt_i != active_idx and not bool((roster[nxt_i] as Dictionary).get("handcuffed", false)):
+					_host_handle_action(bot_id, "card", h_idx, "", false)
+					await _wait_until_online_idle(gen)
+					await get_tree().create_timer(0.28).timeout
+			elif b_idx >= 0 and randf() < 0.26:
+				_host_handle_action(bot_id, "card", b_idx, "", false)
 				await _wait_until_online_idle(gen)
-				await get_tree().create_timer(0.35).timeout
-			elif m_idx >= 0 and randf() < 0.36:
-				_host_handle_action(bot_id, "card", m_idx, false)
+				await get_tree().create_timer(0.28).timeout
+			elif m_idx >= 0 and randf() < 0.38:
+				_host_handle_action(bot_id, "card", m_idx, "", false)
 				await _wait_until_online_idle(gen)
 				var loaded: Array[int] = _array_to_int_array(_host_game_state.get("loaded_chambers", []))
-				if not loaded.has(int(_host_game_state.get("current_chamber", 0))):
-					skip_spin = true
-				await get_tree().create_timer(0.35).timeout
+				bot_known_loaded = 1 if loaded.has(int(_host_game_state.get("current_chamber", 0))) else 0
+				skip_spin = true
+				await get_tree().create_timer(0.28).timeout
 
 	if gen != _match_gen or not is_match_running or str(_host_game_state.get("phase", "")) != "waiting_input":
 		_host_bot_thinking = false
@@ -1696,9 +2187,9 @@ func _host_run_online_bot_turn(gen: int) -> void:
 		return
 
 	if int(_host_game_state.get("rule_mode", 0)) == RuleMode.SPIN_EVERY_TURN and not skip_spin:
-		_host_handle_action(bot_id, "spin", -1, false)
+		_host_handle_action(bot_id, "spin", -1, "", false)
 		await _wait_until_online_idle(gen)
-		await get_tree().create_timer(0.28).timeout
+		await get_tree().create_timer(0.22).timeout
 
 	if gen != _match_gen or not is_match_running or str(_host_game_state.get("phase", "")) != "waiting_input":
 		_host_bot_thinking = false
@@ -1707,13 +2198,29 @@ func _host_run_online_bot_turn(gen: int) -> void:
 		_host_bot_thinking = false
 		return
 
-	_host_handle_action(bot_id, "pull", -1, false)
+	# Bot picks target: self or another alive opponent
+	var chosen_target_id: String = bot_id
+	var alive_others: Array[String] = []
+	var latest_roster: Array = _host_game_state.get("roster", [])
+	for ri in range(latest_roster.size()):
+		var rp: Dictionary = latest_roster[ri] as Dictionary
+		if ri != active_idx and bool(rp.get("alive", false)):
+			alive_others.append(str(rp.get("id", "")))
+	if not alive_others.is_empty():
+		if bot_known_loaded == 1:
+			chosen_target_id = alive_others.pick_random()
+		elif bot_known_loaded == 0:
+			chosen_target_id = bot_id
+		elif randf() < 0.42:
+			chosen_target_id = alive_others.pick_random()
+
+	_host_handle_action(bot_id, "pull", -1, chosen_target_id, false)
 	_host_bot_thinking = false
 
 
 func _wait_until_online_idle(gen: int) -> void:
 	while (_online_anim_busy or not _online_game_queue.is_empty()) and gen == _match_gen:
-		await get_tree().create_timer(0.08).timeout
+		await get_tree().create_timer(0.06).timeout
 
 
 func _sync_online_roster_and_chars(roster_arr: Array) -> void:
@@ -1731,11 +2238,15 @@ func _sync_online_roster_and_chars(roster_arr: Array) -> void:
 		var p_idx: int = (my_idx + k) % roster_arr.size()
 		var rd: Dictionary = roster_arr[p_idx] as Dictionary
 		var vs: int = visual_seats[k] if k < visual_seats.size() else k
+		var app: int = int(rd.get("appearance", 0))
 		specs.append({
 			"player_id": str(rd.get("id", "")),
 			"visual_seat": vs,
 			"name": str(rd.get("name", "Oyuncu")),
-			"appearance": int(rd.get("appearance", 0)),
+			"appearance": app,
+			"hat": int(rd.get("hat", app % 4)),
+			"glasses": bool(rd.get("glasses", (app % 4) == 2)),
+			"coat": int(rd.get("coat", app)),
 		})
 
 	if bar_scene:
@@ -1748,21 +2259,27 @@ func _sync_online_roster_and_chars(roster_arr: Array) -> void:
 		var raw_cards: Variant = rd.get("cards", [])
 		var cards_copy: Array = (raw_cards as Array).duplicate() if raw_cards is Array else []
 		var ch: Variant = _online_char_map.get(pid, null)
+		var app: int = int(rd.get("appearance", 0))
 		players.append({
 			"id": pid,
 			"seat_index": i,
 			"name": str(rd.get("name", "Oyuncu")),
 			"is_bot": bool(rd.get("is_bot", false)),
 			"alive": bool(rd.get("alive", true)),
+			"handcuffed": bool(rd.get("handcuffed", false)),
 			"dry_fires": int(rd.get("dry_fires", 0)),
 			"cards": cards_copy,
-			"appearance": int(rd.get("appearance", 0)),
+			"appearance": app,
+			"hat": int(rd.get("hat", app % 4)),
+			"glasses": bool(rd.get("glasses", (app % 4) == 2)),
+			"coat": int(rd.get("coat", app)),
 			"character": ch,
 		})
 
 
 func _set_online_local_controls_for_phase() -> void:
 	if _online_phase != "waiting_input" or current_turn_index != local_player_index:
+		_exit_target_select_visuals()
 		_waiting_for_player_spin = false
 		_waiting_for_player_pull = false
 		_player_can_use_cards = false
@@ -1770,6 +2287,7 @@ func _set_online_local_controls_for_phase() -> void:
 		player_controls_changed.emit(false, false, false)
 		return
 	if local_player_index < 0 or local_player_index >= players.size() or not bool(players[local_player_index]["alive"]):
+		_exit_target_select_visuals()
 		_waiting_for_player_spin = false
 		_waiting_for_player_pull = false
 		_player_can_use_cards = false
@@ -1827,14 +2345,23 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 	var ev_type: String = str(ev.get("type", ""))
 	var actor_idx: int = int(ev.get("actor_index", current_turn_index))
 	var actor_name: String = str(ev.get("actor_name", "Oyuncu"))
+	var target_idx: int = int(ev.get("target_index", actor_idx))
+	var target_name: String = str(ev.get("target_name", actor_name))
 	var is_local_actor: bool = (actor_idx == local_player_index)
+	var is_local_target: bool = (target_idx == local_player_index)
+	var is_self_shot: bool = (target_idx == actor_idx)
+
 	var actor_ch: NoirCharacter = null
 	if actor_idx >= 0 and actor_idx < players.size():
 		actor_ch = players[actor_idx].get("character", null) as NoirCharacter
+	var target_ch: NoirCharacter = null
+	if target_idx >= 0 and target_idx < players.size():
+		target_ch = players[target_idx].get("character", null) as NoirCharacter
 
 	match ev_type:
 		"match_start":
 			is_match_running = true
+			_clear_optimistic_state()
 			for p in players:
 				var ch_reset: NoirCharacter = p.get("character", null) as NoirCharacter
 				if ch_reset and is_instance_valid(ch_reset):
@@ -1845,38 +2372,50 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				bar_scene.revolver.sync_chamber_state(loaded_init, 0 if rule_mode == RuleMode.NO_RESPIN_ESCALATING else init_ch)
 				if sound_manager:
 					sound_manager.play_reload()
-				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.35)
+				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.30)
 			if table_camera:
 				table_camera.focus_table_overview()
 			spectator_mode_changed.emit(false)
 			_emit_player_cards()
 			_emit_snapshot()
 			var m_label: String = "HER TURDA ÇEVİR • %d MERMİ" % initial_bullets if rule_mode == RuleMode.SPIN_EVERY_TURN else "ARTAN GERİLİM • %d MERMİ" % initial_bullets
-			toast_requested.emit(m_label, "amber", 1.35)
-			await get_tree().create_timer(0.95).timeout
+			toast_requested.emit(m_label, "amber", 1.25)
+			await get_tree().create_timer(0.85).timeout
 			if gen != _match_gen:
 				_online_anim_busy = false
 				return
 			if rule_mode == RuleMode.NO_RESPIN_ESCALATING and bar_scene and bar_scene.revolver:
 				if sound_manager:
-					sound_manager.play_cylinder_spin(1.15)
+					sound_manager.play_cylinder_spin(1.05)
 				bar_scene.revolver.spin_cylinder(2, init_ch)
 				await bar_scene.revolver.spin_finished
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
 			if OnlineManager.is_host:
-				await get_tree().create_timer(0.35).timeout
+				await get_tree().create_timer(0.16).timeout
 				if gen == _match_gen and is_match_running:
 					_host_emit_turn_start(0)
 
+		"handcuff_skip":
+			_emit_snapshot()
+			toast_requested.emit("%s KELEPÇELİ — TURU PAS GEÇTİ!" % actor_name.to_upper(), "amber", 1.15)
+			await get_tree().create_timer(0.82).timeout
+			if gen != _match_gen:
+				_online_anim_busy = false
+				return
+			if OnlineManager.is_host:
+				var nxt_hc: int = _get_next_alive_in_roster(_host_game_state.get("roster", []), current_turn_index, turn_direction)
+				_host_emit_turn_start(nxt_hc)
+
 		"turn_start":
 			_attached_bot = null
+			_clear_optimistic_state()
 			_set_active_bot_flag(current_turn_index)
 			_emit_snapshot()
 			clear_toast_requested.emit()
 			if bar_scene:
-				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.30)
+				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.25)
 
 			var active_is_bot: bool = false
 			if current_turn_index >= 0 and current_turn_index < players.size():
@@ -1891,9 +2430,9 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				if table_camera:
 					table_camera.focus_player_turn()
 				if bar_scene:
-					_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.45)
-				toast_requested.emit("SIRA SENDE", "amber", 1.0)
-				await get_tree().create_timer(0.45).timeout
+					_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.36)
+				toast_requested.emit("SIRA SENDE", "amber", 0.90)
+				await get_tree().create_timer(0.36).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
@@ -1914,6 +2453,15 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				if OnlineManager.is_host:
 					_host_run_online_bot_turn(gen)
 
+		"card_handcuffs":
+			if sound_manager and (not is_local_actor or OnlineManager.is_host):
+				sound_manager.play_card_use()
+			_emit_snapshot()
+			toast_requested.emit("KELEPÇE! %s 1 TUR KİLİTLENDİ!" % target_name.to_upper(), "amber", 1.35)
+			if is_local_actor:
+				_set_online_local_controls_for_phase()
+			_reset_afk_if_human()
+
 		"card_whiskey":
 			_afk_active = false
 			afk_timer_updated.emit(false, 0, false)
@@ -1922,48 +2470,56 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			_player_can_use_cards = false
 			player_controls_changed.emit(false, false, false)
 			_emit_player_cards()
-			if sound_manager:
+			if sound_manager and (not is_local_actor or OnlineManager.is_host):
 				sound_manager.play_card_use()
 			if is_local_actor:
-				toast_requested.emit("VİSKİ! SIRANI PAS GEÇTİN", "amber", 1.25)
+				toast_requested.emit("VİSKİ! SIRANI PAS GEÇTİN", "amber", 1.15)
 			else:
-				toast_requested.emit("%s VİSKİ ile pas geçti!" % actor_name, "amber", 1.25)
+				toast_requested.emit("%s VİSKİ ile pas geçti!" % actor_name, "amber", 1.15)
 				if actor_ch and is_instance_valid(actor_ch):
-					actor_ch.show_emote("Pas geçiyorum.", 1.6)
+					actor_ch.show_emote("Pas geçiyorum.", 1.5)
 			if bar_scene:
-				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.36)
-			await get_tree().create_timer(0.82).timeout
+				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.30)
+			await get_tree().create_timer(0.68).timeout
 			if gen != _match_gen:
 				_online_anim_busy = false
 				return
 			if OnlineManager.is_host:
-				await get_tree().create_timer(0.25).timeout
+				await get_tree().create_timer(0.14).timeout
 				if gen == _match_gen and is_match_running:
 					var nxt_w: int = _get_next_alive_in_roster(_host_game_state.get("roster", []), current_turn_index, turn_direction)
 					_host_emit_turn_start(nxt_w)
 
-		"card_reverse":
-			if sound_manager:
-				sound_manager.play_card_use()
-			_emit_snapshot()
-			var dir_txt: String = "SAAT YÖNÜ (↻)" if turn_direction > 0 else "TERS YÖN (↺)"
-			toast_requested.emit("%s TERS YÖN oynadı! (%s)" % [actor_name, dir_txt], "amber", 1.25)
-			if is_local_actor:
-				_set_online_local_controls_for_phase()
-			_reset_afk_if_human()
-
 		"card_magnifier":
-			if sound_manager:
+			if sound_manager and (not is_local_actor or OnlineManager.is_host):
 				sound_manager.play_card_use()
 			if is_local_actor:
 				var is_l: bool = bool(ev.get("peek_loaded", false))
 				if is_l:
-					toast_requested.emit("BÜYÜTEÇ: MEVCUT YUVA DOLU!", "red", 1.8)
+					toast_requested.emit("BÜYÜTEÇ (GİZLİ): YUVA DOLU! (Başkasına sıkabilirsin)", "red", 2.0)
 				else:
-					toast_requested.emit("BÜYÜTEÇ: MEVCUT YUVA BOŞ! (Çevirmeden sıkabilirsin)", "green", 2.0)
+					toast_requested.emit("BÜYÜTEÇ (GİZLİ): YUVA BOŞ! (Çevirmeden sıkabilirsin)", "green", 2.0)
 				_set_online_local_controls_for_phase()
 			else:
-				toast_requested.emit("%s BÜYÜTEÇ ile yuvaya baktı..." % actor_name, "amber", 1.15)
+				toast_requested.emit("%s BÜYÜTEÇ ile yuvaya baktı..." % actor_name, "amber", 1.1)
+			_reset_afk_if_human()
+
+		"card_beer":
+			if sound_manager:
+				if not is_local_actor or OnlineManager.is_host:
+					sound_manager.play_card_use()
+				sound_manager.play_reload()
+			if bar_scene and bar_scene.revolver:
+				bar_scene.revolver.sync_chamber_state(_array_to_int_array(game_dict.get("loaded_chambers", [])), int(game_dict.get("current_chamber", 0)))
+			_emit_snapshot()
+			if bool(ev.get("auto_reloaded", false)):
+				toast_requested.emit("%s BİRA oynadı • SİLİNDİR YENİLENDİ!" % actor_name, "amber", 1.4)
+			elif bool(ev.get("ejected_loaded", false)):
+				toast_requested.emit("%s BİRA ile DOLU MERMİYİ YERE ATTI!" % actor_name, "green", 1.4)
+			else:
+				toast_requested.emit("%s BİRA ile boş hazneyi atladı." % actor_name, "amber", 1.2)
+			if is_local_actor:
+				_set_online_local_controls_for_phase()
 			_reset_afk_if_human()
 
 		"spin":
@@ -1973,24 +2529,34 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			_emit_player_cards()
 			player_controls_changed.emit(false, false, true)
 			var tgt_ch: int = int(ev.get("target_chamber", 0))
-			if not is_local_actor and actor_ch and is_instance_valid(actor_ch):
-				if table_camera:
-					table_camera.focus_bot(actor_ch.get_head_focus_position())
-				actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.38)
-				_move_revolver_to(actor_ch.get_gun_socket_transform(), 0.36)
-				await get_tree().create_timer(0.40).timeout
-				if gen != _match_gen:
-					_online_anim_busy = false
-					return
-				_attached_bot = actor_ch
-			if bar_scene and bar_scene.revolver:
-				if sound_manager:
-					sound_manager.play_cylinder_spin(1.15)
-				bar_scene.revolver.spin_cylinder(3, tgt_ch)
+			if is_local_actor and _optimistic_spin_active and bar_scene and bar_scene.revolver:
+				# Smoothly finish our already-running optimistic spin right onto the authoritative chamber!
+				_optimistic_spin_active = false
+				bar_scene.revolver.finish_optimistic_spin(tgt_ch)
 				await bar_scene.revolver.spin_finished
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
+			else:
+				_optimistic_spin_active = false
+				if not is_local_actor and actor_ch and is_instance_valid(actor_ch):
+					if table_camera:
+						table_camera.focus_bot(actor_ch.get_head_focus_position())
+					actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.32)
+					_move_revolver_to(actor_ch.get_gun_socket_transform(), 0.30)
+					await get_tree().create_timer(0.32).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
+					_attached_bot = actor_ch
+				if bar_scene and bar_scene.revolver:
+					if sound_manager:
+						sound_manager.play_cylinder_spin(1.05)
+					bar_scene.revolver.spin_cylinder(3, tgt_ch)
+					await bar_scene.revolver.spin_finished
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
 			if is_local_actor:
 				_set_online_local_controls_for_phase()
 			_reset_afk_if_human()
@@ -1998,6 +2564,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 		"pull_dry", "pull_live":
 			_afk_active = false
 			afk_timer_updated.emit(false, 0, false)
+			_exit_target_select_visuals()
 			_waiting_for_player_spin = false
 			_waiting_for_player_pull = false
 			_player_can_use_cards = false
@@ -2005,35 +2572,43 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
 
 			if bool(ev.get("auto_afk", false)):
-				toast_requested.emit("%s süresi doldu — otomatik tetik!" % actor_name, "amber", 1.1)
+				toast_requested.emit("%s süresi doldu — otomatik tetik!" % actor_name, "amber", 1.0)
 
 			if is_local_actor:
+				var already_aiming: bool = _optimistic_aim_active
+				_optimistic_aim_active = false
 				if bool(ev.get("auto_spun", false)) and bar_scene and bar_scene.revolver:
 					if sound_manager:
-						sound_manager.play_cylinder_spin(0.95)
+						sound_manager.play_cylinder_spin(0.85)
 					bar_scene.revolver.spin_cylinder(2, int(ev.get("spin_chamber", 0)))
 					await bar_scene.revolver.spin_finished
 					if gen != _match_gen:
 						_online_anim_busy = false
 						return
-				if bar_scene and bar_scene.revolver:
-					_move_revolver_to(bar_scene.get_player_gun_aim_transform(), 0.30)
-					bar_scene.revolver.cock_hammer()
-					bar_scene.set_tension_light(true)
-				if sound_manager:
-					sound_manager.play_hammer_cock()
-					sound_manager.start_heartbeat()
-				if table_camera:
-					table_camera.set_tension_zoom(true)
-				tension_vignette_changed.emit(true)
-				await get_tree().create_timer(0.30).timeout
-				if gen != _match_gen:
-					_online_anim_busy = false
-					return
+				if not already_aiming:
+					if bar_scene and bar_scene.revolver:
+						if is_self_shot:
+							_move_revolver_to(bar_scene.get_player_gun_aim_transform(), 0.26)
+						else:
+							_move_revolver_to(bar_scene.get_player_aim_at_target_transform(_get_target_head_world_pos(target_idx)), 0.28)
+						bar_scene.revolver.cock_hammer()
+						bar_scene.set_tension_light(true)
+					if sound_manager:
+						sound_manager.play_hammer_cock()
+						sound_manager.start_heartbeat()
+					if table_camera:
+						if not is_self_shot:
+							table_camera.focus_bot(_get_target_head_world_pos(target_idx))
+						table_camera.set_tension_zoom(true)
+					tension_vignette_changed.emit(true)
+					await get_tree().create_timer(0.28).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
 				if bar_scene and bar_scene.revolver:
 					_tremor_base_transform = bar_scene.revolver.global_transform
 					_tremor_active = true
-				await get_tree().create_timer(0.65).timeout
+				await get_tree().create_timer(0.28 if already_aiming else 0.56).timeout
 				_tremor_active = false
 				if table_camera:
 					table_camera.set_tension_zoom(false)
@@ -2050,29 +2625,37 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 					if table_camera:
 						table_camera.focus_bot(actor_ch.get_head_focus_position())
 					if _attached_bot != actor_ch:
-						actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.36)
-						_move_revolver_to(actor_ch.get_gun_socket_transform(), 0.34)
-						await get_tree().create_timer(0.38).timeout
+						actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.30)
+						_move_revolver_to(actor_ch.get_gun_socket_transform(), 0.28)
+						await get_tree().create_timer(0.32).timeout
 						if gen != _match_gen:
 							_online_anim_busy = false
 							return
 						_attached_bot = actor_ch
 					if bool(ev.get("auto_spun", false)) and bar_scene and bar_scene.revolver:
 						if sound_manager:
-							sound_manager.play_cylinder_spin(0.95)
+							sound_manager.play_cylinder_spin(0.85)
 						bar_scene.revolver.spin_cylinder(2, int(ev.get("spin_chamber", 0)))
 						await bar_scene.revolver.spin_finished
 						if gen != _match_gen:
 							_online_anim_busy = false
 							return
-					actor_ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TEMPLE, 0.36)
+					if is_self_shot:
+						actor_ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TEMPLE, 0.32)
+					else:
+						actor_ch.set_aim_target_world(_get_target_head_world_pos(target_idx))
+						actor_ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TARGET, 0.34)
+						if is_local_target:
+							toast_requested.emit("%s SANA NİŞAN ALDI!" % actor_name.to_upper(), "red", 1.0)
+						else:
+							toast_requested.emit("%s -> %s HEDEF ALDI!" % [actor_name.to_upper(), target_name.to_upper()], "amber", 1.0)
 				if bar_scene and bar_scene.revolver:
 					bar_scene.revolver.cock_hammer()
 					bar_scene.set_tension_light(true)
 				if sound_manager:
 					sound_manager.play_hammer_cock()
 					sound_manager.start_heartbeat()
-				await get_tree().create_timer(0.72).timeout
+				await get_tree().create_timer(0.62).timeout
 				if bar_scene:
 					bar_scene.set_tension_light(false)
 				if sound_manager:
@@ -2094,23 +2677,29 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				if sound_manager:
 					sound_manager.play_dry_fire()
 				_emit_snapshot()
-				if is_local_actor:
-					toast_requested.emit("BOŞ! KURTULDUN", "green", 0.90)
+				if is_self_shot:
+					if is_local_actor:
+						toast_requested.emit("BOŞ! KURTULDUN", "green", 0.85)
+					else:
+						toast_requested.emit("BOŞ! %s KURTULDU" % actor_name.to_upper(), "green", 0.85)
 				else:
-					toast_requested.emit("BOŞ! %s KURTULDU" % actor_name.to_upper(), "green", 0.85)
-					var s_react: String = str(ev.get("survive_reaction", ""))
-					if not s_react.is_empty() and actor_ch and is_instance_valid(actor_ch):
-						actor_ch.show_emote(s_react, 1.9)
+					if is_local_target:
+						toast_requested.emit("BOŞ TIKLADI! UCUZ YIRTTIN!", "green", 0.95)
+					else:
+						toast_requested.emit("BOŞ! %s KURTULDU!" % target_name.to_upper(), "green", 0.90)
+				var s_react: String = str(ev.get("survive_reaction", ""))
+				if not s_react.is_empty() and target_ch and is_instance_valid(target_ch):
+					target_ch.show_emote(s_react, 1.8)
 
-				await get_tree().create_timer(0.68).timeout
+				await get_tree().create_timer(0.58).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
 				if actor_ch and is_instance_valid(actor_ch):
-					actor_ch.set_arm_pose(NoirCharacter.ArmPose.REST, 0.34)
+					actor_ch.set_arm_pose(NoirCharacter.ArmPose.REST, 0.28)
 				if bar_scene:
-					_move_revolver_to(bar_scene.get_table_gun_transform(), 0.34)
-				await get_tree().create_timer(0.38).timeout
+					_move_revolver_to(bar_scene.get_table_gun_transform(), 0.28)
+				await get_tree().create_timer(0.32).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
@@ -2120,15 +2709,15 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 					bar_scene.revolver.sync_chamber_state(_array_to_int_array(game_dict.get("loaded_chambers", [])), int(game_dict.get("current_chamber", 0)))
 					if sound_manager:
 						sound_manager.play_reload()
-					toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.45)
+					toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.35)
 					_emit_snapshot()
-					await get_tree().create_timer(0.95).timeout
+					await get_tree().create_timer(0.85).timeout
 					if gen != _match_gen:
 						_online_anim_busy = false
 						return
 
 				if OnlineManager.is_host:
-					await get_tree().create_timer(0.25).timeout
+					await get_tree().create_timer(0.12).timeout
 					if gen == _match_gen and is_match_running:
 						var nxt_d: int = _get_next_alive_in_roster(_host_game_state.get("roster", []), current_turn_index, turn_direction)
 						_host_emit_turn_start(nxt_d)
@@ -2139,18 +2728,24 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				if sound_manager:
 					sound_manager.play_gunshot()
 				if table_camera:
-					table_camera.trigger_shake(0.46, 0.085 if is_local_actor else 0.055)
+					table_camera.trigger_shake(0.46, 0.085 if is_local_target else 0.055)
 
-				if is_local_actor:
+				if actor_ch and is_instance_valid(actor_ch) and not is_self_shot:
+					actor_ch.set_arm_pose(NoirCharacter.ArmPose.REST, 0.30)
+
+				_drop_revolver_to_table()
+
+				if is_local_target:
 					player_hit_flash_requested.emit()
 					player_cards_updated.emit([], false)
 					spectator_mode_changed.emit(true)
-					_drop_revolver_to_table()
 				else:
-					_drop_revolver_to_table()
-					if actor_ch and is_instance_valid(actor_ch):
-						actor_ch.play_eliminate_animation()
-					toast_requested.emit("%s ELENDİ!" % actor_name.to_upper(), "red", 1.6)
+					if target_ch and is_instance_valid(target_ch):
+						target_ch.play_eliminate_animation()
+					if is_self_shot:
+						toast_requested.emit("%s ELENDİ!" % target_name.to_upper(), "red", 1.55)
+					else:
+						toast_requested.emit("%s, %s'İ VURDU — ELENDİ!" % [actor_name.to_upper(), target_name.to_upper()], "red", 1.65)
 					var r_id: String = str(ev.get("bot_reaction_id", ""))
 					var r_txt: String = str(ev.get("bot_reaction_text", ""))
 					if not r_id.is_empty() and not r_txt.is_empty():
@@ -2159,13 +2754,13 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 							(react_ch as NoirCharacter).show_emote(r_txt, 2.2)
 
 				_emit_snapshot()
-				await get_tree().create_timer(1.25).timeout
+				await get_tree().create_timer(1.15).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
 				if table_camera:
 					table_camera.focus_table_overview()
-				await get_tree().create_timer(0.60).timeout
+				await get_tree().create_timer(0.50).timeout
 				if gen != _match_gen:
 					_online_anim_busy = false
 					return
@@ -2182,22 +2777,22 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 						sound_manager.play_reload()
 					if bar_cards_enabled:
 						_emit_player_cards()
-					toast_requested.emit("TUR %d • YENİ MERMİ DOLDURULDU" % round_number, "amber", 1.35)
+					toast_requested.emit("TUR %d • YENİ MERMİ & +1 KART" % round_number, "amber", 1.30)
 					_emit_snapshot()
-					await get_tree().create_timer(0.90).timeout
+					await get_tree().create_timer(0.80).timeout
 					if gen != _match_gen:
 						_online_anim_busy = false
 						return
 					if rule_mode == RuleMode.NO_RESPIN_ESCALATING and bar_scene and bar_scene.revolver:
 						if sound_manager:
-							sound_manager.play_cylinder_spin(1.15)
+							sound_manager.play_cylinder_spin(1.05)
 						bar_scene.revolver.spin_cylinder(2, next_ch)
 						await bar_scene.revolver.spin_finished
 						if gen != _match_gen:
 							_online_anim_busy = false
 							return
 					if OnlineManager.is_host:
-						await get_tree().create_timer(0.30).timeout
+						await get_tree().create_timer(0.14).timeout
 						if gen == _match_gen and is_match_running:
 							var nxt_l: int = _get_next_alive_in_roster(_host_game_state.get("roster", []), current_turn_index, turn_direction)
 							_host_emit_turn_start(nxt_l)
@@ -2211,6 +2806,8 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			_afk_active = false
 			_attached_bot = null
 			_player_can_use_cards = false
+			_exit_target_select_visuals()
+			_clear_optimistic_state()
 			_set_active_bot_flag(-1)
 			afk_timer_updated.emit(false, 0, false)
 			player_controls_changed.emit(false, false, false)

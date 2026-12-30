@@ -15,6 +15,9 @@ var bot_characters: Array[NoirCharacter] = []
 var _seat_nodes: Array[Node3D] = []
 var _seat_characters: Dictionary = {}
 var _is_offline_layout: bool = true
+var _preview_pivot: Node3D
+var _preview_char: NoirCharacter
+var _preview_key: String = ""
 
 var _lamp_pivot: Node3D
 var _spot_light: SpotLight3D
@@ -67,6 +70,9 @@ func _process(delta: float) -> void:
 		_neon_light.light_energy = 1.45 * flicker
 		if _neon_label:
 			_neon_label.modulate = Color(1.0, 0.34, 0.22, 1.0) * (0.88 + 0.12 * flicker)
+
+	if _preview_pivot and _preview_pivot.visible:
+		_preview_pivot.rotation.y += delta * 0.68
 
 
 func _make_wood_tex(base_a: Color, base_b: Color, freq: float) -> NoiseTexture2D:
@@ -482,6 +488,7 @@ func _get_offline_bot_configs() -> Dictionary:
 		2: {
 			"name": "Vito",
 			"style": NoirCharacter.Style.FEDORA_DETECTIVE,
+			"glasses": false,
 			"coat": Color(0.26, 0.16, 0.11),
 			"accent": Color(0.68, 0.14, 0.14),
 			"phase": 0.4,
@@ -489,6 +496,7 @@ func _get_offline_bot_configs() -> Dictionary:
 		3: {
 			"name": "Elena",
 			"style": NoirCharacter.Style.MASQUERADE_MASK,
+			"glasses": false,
 			"coat": Color(0.30, 0.10, 0.14),
 			"accent": Color(0.82, 0.62, 0.22),
 			"phase": 2.0,
@@ -496,6 +504,7 @@ func _get_offline_bot_configs() -> Dictionary:
 		4: {
 			"name": "Marcus",
 			"style": NoirCharacter.Style.FLATCAP_GLASSES,
+			"glasses": true,
 			"coat": Color(0.16, 0.21, 0.28),
 			"accent": Color(0.74, 0.38, 0.12),
 			"phase": 3.7,
@@ -535,6 +544,7 @@ func _build_six_stools_and_three_bots() -> void:
 			char_inst.name = "Bot_%s" % cfg["name"]
 			char_inst.character_name = cfg["name"]
 			char_inst.style = cfg["style"]
+			char_inst.glasses_enabled = bool(cfg.get("glasses", false))
 			char_inst.coat_color = cfg["coat"]
 			char_inst.accent_color = cfg["accent"]
 			char_inst.phase_offset = cfg["phase"]
@@ -543,7 +553,7 @@ func _build_six_stools_and_three_bots() -> void:
 			bot_characters.append(char_inst)
 			_seat_characters[i] = {
 				"player_id": "offline_%d" % i,
-				"appearance": -1,
+				"appearance_key": "offline_%d" % i,
 				"node": char_inst,
 			}
 
@@ -565,6 +575,61 @@ func _build_six_stools_and_three_bots() -> void:
 		rim_fill.shadow_enabled = false
 		rim_fill.position = rim_positions[idx]
 		seating_root.add_child(rim_fill)
+
+	# Live rotating 3D preview anchor on the bar table for Main Menu Character Customization
+	_preview_pivot = Node3D.new()
+	_preview_pivot.name = "CharacterPreviewPivot"
+	_preview_pivot.position = Vector3(0.28, TABLE_TOP_Y + 0.012, 0.06)
+	_preview_pivot.visible = false
+	add_child(_preview_pivot)
+
+
+func show_character_preview(hat_style: int, glasses_on: bool, coat_tone: int, disp_name: String = "") -> void:
+	if not _preview_pivot:
+		return
+	var h: int = clampi(hat_style, 0, 3)
+	var c: int = clampi(coat_tone, 0, NoirCharacter.COAT_TONES.size() - 1)
+	var key: String = "%d_%d_%d" % [h, int(glasses_on), c]
+	if revolver:
+		revolver.visible = false
+	_preview_pivot.visible = true
+
+	if _preview_char != null and is_instance_valid(_preview_char) and _preview_key == key:
+		if not disp_name.is_empty():
+			_preview_char.set_display_name(disp_name, true)
+		return
+
+	if _preview_char != null and is_instance_valid(_preview_char):
+		_preview_char.queue_free()
+		_preview_char = null
+
+	var palette: Dictionary = NoirCharacter.COAT_TONES[c]
+	var inst := CHARACTER_SCENE.instantiate() as NoirCharacter
+	inst.name = "LivePreviewCharacter"
+	inst.character_name = disp_name if not disp_name.is_empty() else "Sen"
+	inst.style = h as NoirCharacter.Style
+	inst.glasses_enabled = glasses_on
+	inst.coat_color = palette["coat"] as Color
+	inst.accent_color = palette["accent"] as Color
+	inst.show_name_tag = not disp_name.is_empty()
+	# Scale neatly as a tabletop bust figurine rotating under the ceiling tungsten lamp
+	inst.scale = Vector3.ONE * 0.54
+	inst.position = Vector3(0.0, -0.32, 0.0)
+	inst.rotation.y = PI
+	_preview_pivot.add_child(inst)
+	_preview_char = inst
+	_preview_key = key
+
+
+func hide_character_preview() -> void:
+	if _preview_pivot:
+		_preview_pivot.visible = false
+	if _preview_char != null and is_instance_valid(_preview_char):
+		_preview_char.queue_free()
+		_preview_char = null
+	_preview_key = ""
+	if revolver:
+		revolver.visible = true
 
 
 static func get_visual_seats_for_count(total_count: int) -> Array[int]:
@@ -606,6 +671,7 @@ func setup_offline_bots() -> void:
 		char_inst.name = "Bot_%s" % cfg["name"]
 		char_inst.character_name = cfg["name"]
 		char_inst.style = cfg["style"]
+		char_inst.glasses_enabled = bool(cfg.get("glasses", false))
 		char_inst.coat_color = cfg["coat"]
 		char_inst.accent_color = cfg["accent"]
 		char_inst.phase_offset = cfg["phase"]
@@ -614,7 +680,7 @@ func setup_offline_bots() -> void:
 		bot_characters.append(char_inst)
 		_seat_characters[seat_idx] = {
 			"player_id": "offline_%d" % seat_idx,
-			"appearance": -1,
+			"appearance_key": "offline_%d" % seat_idx,
 			"node": char_inst,
 		}
 	_is_offline_layout = true
@@ -642,8 +708,12 @@ func sync_remote_characters(specs: Array[Dictionary]) -> Dictionary:
 		else:
 			var spec: Dictionary = desired_by_seat[seat_idx]
 			var pid: String = str(spec.get("player_id", ""))
-			var app_id: int = clampi(int(spec.get("appearance", 0)), 0, NoirCharacter.APPEARANCE_PRESETS.size() - 1)
-			if str(entry.get("player_id", "")) != pid or int(entry.get("appearance", -99)) != app_id:
+			var app_id: int = clampi(int(spec.get("appearance", 0)), 0, NoirCharacter.COAT_TONES.size() - 1)
+			var h: int = clampi(int(spec.get("hat", app_id % 4)), 0, 3)
+			var g: bool = bool(spec.get("glasses", h == 2))
+			var c: int = clampi(int(spec.get("coat", app_id)), 0, NoirCharacter.COAT_TONES.size() - 1)
+			var app_key: String = "%d_%d_%d" % [h, int(g), c]
+			if str(entry.get("player_id", "")) != pid or str(entry.get("appearance_key", "")) != app_key:
 				var old_ch2: Variant = entry.get("node", null)
 				if old_ch2 != null and is_instance_valid(old_ch2):
 					(old_ch2 as Node).queue_free()
@@ -657,7 +727,11 @@ func sync_remote_characters(specs: Array[Dictionary]) -> Dictionary:
 		var spec: Dictionary = desired_by_seat[seat_key]
 		var pid: String = str(spec.get("player_id", ""))
 		var disp_name: String = str(spec.get("name", "Oyuncu"))
-		var app_id: int = clampi(int(spec.get("appearance", 0)), 0, NoirCharacter.APPEARANCE_PRESETS.size() - 1)
+		var app_id: int = clampi(int(spec.get("appearance", 0)), 0, NoirCharacter.COAT_TONES.size() - 1)
+		var h: int = clampi(int(spec.get("hat", app_id % 4)), 0, 3)
+		var g: bool = bool(spec.get("glasses", h == 2))
+		var c: int = clampi(int(spec.get("coat", app_id)), 0, NoirCharacter.COAT_TONES.size() - 1)
+		var app_key: String = "%d_%d_%d" % [h, int(g), c]
 
 		var char_inst: NoirCharacter = null
 		if _seat_characters.has(seat_idx):
@@ -665,20 +739,21 @@ func sync_remote_characters(specs: Array[Dictionary]) -> Dictionary:
 			if char_inst != null and is_instance_valid(char_inst):
 				char_inst.set_display_name(disp_name, true)
 		else:
-			var preset: Dictionary = NoirCharacter.APPEARANCE_PRESETS[app_id]
+			var palette: Dictionary = NoirCharacter.COAT_TONES[c]
 			char_inst = CHARACTER_SCENE.instantiate() as NoirCharacter
 			char_inst.name = "Remote_%d_%s" % [seat_idx, pid]
 			char_inst.character_name = disp_name
-			char_inst.style = preset["style"] as NoirCharacter.Style
-			char_inst.coat_color = preset["coat"] as Color
-			char_inst.accent_color = preset["accent"] as Color
-			char_inst.appearance_id = app_id
+			char_inst.style = h as NoirCharacter.Style
+			char_inst.glasses_enabled = g
+			char_inst.coat_color = palette["coat"] as Color
+			char_inst.accent_color = palette["accent"] as Color
+			char_inst.appearance_id = c
 			char_inst.phase_offset = float(seat_idx) * 1.1
 			char_inst.show_name_tag = true
 			_seat_nodes[seat_idx].add_child(char_inst)
 			_seat_characters[seat_idx] = {
 				"player_id": pid,
-				"appearance": app_id,
+				"appearance_key": app_key,
 				"node": char_inst,
 			}
 
@@ -864,3 +939,11 @@ func get_player_gun_hold_transform() -> Transform3D:
 
 func get_player_gun_aim_transform() -> Transform3D:
 	return _player_gun_aim.global_transform
+
+
+func get_player_aim_at_target_transform(target_world_pos: Vector3) -> Transform3D:
+	var origin: Vector3 = Vector3(0.08, 1.24, 0.68)
+	var xf := Transform3D(Basis(), origin)
+	if origin.distance_squared_to(target_world_pos) > 0.01:
+		xf = xf.looking_at(target_world_pos, Vector3.UP)
+	return xf

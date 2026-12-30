@@ -4,39 +4,34 @@ extends Node3D
 @onready var table_camera: TableCamera = $TableCamera
 @onready var main_hud: MainHUD = $MainHUD
 
+var match_controller: MatchController
+
 
 func _ready() -> void:
 	Engine.max_fps = 60
 
-	if main_hud:
-		main_hud.test_cylinder_pressed.connect(_on_test_cylinder_pressed)
-		main_hud.closeup_toggled.connect(_on_closeup_toggled)
+	match_controller = MatchController.new()
+	match_controller.name = "MatchController"
+	add_child(match_controller)
+	match_controller.setup(bar_scene, table_camera)
 
-	if table_camera and main_hud:
-		table_camera.first_drag_completed.connect(main_hud.soften_drag_hint)
+	# Wire MatchController -> HUD
+	match_controller.match_state_updated.connect(main_hud.update_match_snapshot)
+	match_controller.player_controls_changed.connect(main_hud.set_player_controls)
+	match_controller.toast_requested.connect(main_hud.show_toast)
+	match_controller.spectator_mode_changed.connect(main_hud.set_spectator_mode)
+	match_controller.match_ended.connect(main_hud.show_match_end_overlay)
 
-	if bar_scene and bar_scene.revolver:
-		bar_scene.revolver.spin_started.connect(_on_revolver_spin_started)
-		bar_scene.revolver.spin_finished.connect(_on_revolver_spin_finished)
-
-
-func _on_test_cylinder_pressed() -> void:
-	if bar_scene and bar_scene.revolver:
-		bar_scene.revolver.spin_cylinder(3)
-
-
-func _on_closeup_toggled() -> void:
-	if table_camera and main_hud:
-		var active: bool = table_camera.toggle_closeup_mode()
-		main_hud.set_closeup_active(active)
+	# Wire HUD -> MatchController
+	main_hud.start_match_requested.connect(_on_start_match_requested)
+	main_hud.spin_pressed.connect(match_controller.request_player_spin)
+	main_hud.pull_trigger_pressed.connect(match_controller.request_player_pull)
+	main_hud.restart_requested.connect(_on_restart_requested)
 
 
-func _on_revolver_spin_started() -> void:
-	if main_hud:
-		main_hud.set_spinning_state(true)
+func _on_start_match_requested(rule_mode: int) -> void:
+	match_controller.start_match(rule_mode as MatchController.RuleMode)
 
 
-func _on_revolver_spin_finished(active_chamber: int, is_loaded: bool) -> void:
-	if main_hud:
-		main_hud.set_spinning_state(false)
-		main_hud.set_chamber_result(active_chamber, is_loaded)
+func _on_restart_requested() -> void:
+	main_hud.show_start_overlay()

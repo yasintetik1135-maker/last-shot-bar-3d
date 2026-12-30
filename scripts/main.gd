@@ -125,14 +125,16 @@ func _on_lobby_start_requested() -> void:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
 		return
 	main_hud.show_in_match_hud(true, OnlineManager.room_code)
-	match_controller.host_start_online_match(OnlineManager.current_room_data)
+	if not match_controller.host_start_online_match(OnlineManager.current_room_data):
+		main_hud.show_online_lobby(OnlineManager.room_code, OnlineManager.current_room_data, true)
 
 
 func _on_online_rematch_requested() -> void:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
 		return
 	main_hud.show_in_match_hud(true, OnlineManager.room_code)
-	match_controller.host_start_online_match(OnlineManager.current_room_data)
+	if not match_controller.host_start_online_match(OnlineManager.current_room_data):
+		main_hud.show_online_lobby(OnlineManager.room_code, OnlineManager.current_room_data, true)
 
 
 func _on_online_return_lobby_requested() -> void:

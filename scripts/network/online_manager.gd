@@ -19,6 +19,7 @@ const DISCONNECT_TIMEOUT_SEC: float = 20.0
 const MAX_CREATE_RETRIES: int = 5
 const MAX_PUSH_RETRIES: int = 2
 const SETTINGS_LOCK_MS: int = 1800
+const HOST_STATE_LOCK_MS: int = 2500
 
 var player_id: String = ""
 var player_name: String = "Oyuncu"
@@ -53,6 +54,7 @@ var _emote_seq: int = 0
 var _hb_tracker: Dictionary = {}
 var _local_settings_override: Dictionary = {}
 var _settings_lock_until_ms: int = 0
+var _host_state_lock_until_ms: int = 0
 
 
 func _ready() -> void:
@@ -495,6 +497,7 @@ func _enter_room_state(code: String, host_flag: bool, room_data: Dictionary) -> 
 	_push_retry_count = 0
 	_local_settings_override.clear()
 	_settings_lock_until_ms = 0
+	_host_state_lock_until_ms = 0
 	_hb_tracker.clear()
 
 	var now_s: float = Time.get_ticks_msec() * 0.001
@@ -524,6 +527,7 @@ func _reset_room_state() -> void:
 	_push_retry_count = 0
 	_local_settings_override.clear()
 	_settings_lock_until_ms = 0
+	_host_state_lock_until_ms = 0
 	_hb_tracker.clear()
 
 
@@ -568,6 +572,20 @@ func update_host_settings(settings: Dictionary) -> void:
 func push_room_patch(patch: Dictionary) -> void:
 	if not is_in_room or room_code.is_empty():
 		return
+	if is_host:
+		var touched_auth_state: bool = false
+		for key_name in ["status", "match_id", "game"]:
+			if patch.has(key_name):
+				touched_auth_state = true
+				var val: Variant = patch[key_name]
+				if val == null:
+					current_room_data.erase(key_name)
+				elif val is Dictionary:
+					current_room_data[key_name] = (val as Dictionary).duplicate(true)
+				else:
+					current_room_data[key_name] = val
+		if touched_auth_state:
+			_host_state_lock_until_ms = Time.get_ticks_msec() + HOST_STATE_LOCK_MS
 	for k in patch.keys():
 		_pending_room_patch[k] = patch[k]
 	if not _push_in_flight:
@@ -682,6 +700,26 @@ func remove_player_from_lobby(pid: String) -> void:
 	)
 
 
+func mark_player_left_by_host(pid: String) -> void:
+	if not is_in_room or not is_host or room_code.is_empty() or pid.is_empty():
+		return
+	var p_raw: Variant = current_room_data.get("players", {})
+	if p_raw is Dictionary:
+		var pd: Dictionary = p_raw as Dictionary
+		if pd.has(pid) and pd[pid] is Dictionary:
+			var entry: Dictionary = pd[pid] as Dictionary
+			entry["left"] = true
+			pd[pid] = entry
+			current_room_data["players"] = pd
+	_send_oneshot(
+		HTTPClient.METHOD_PATCH,
+		"/rooms/%s/players/%s.json" % [room_code, pid],
+		{"left": true},
+		Callable(),
+		6.0
+	)
+
+
 func _start_poll() -> void:
 	if not is_in_room or room_code.is_empty() or not has_database_url():
 		return
@@ -722,6 +760,15 @@ func _on_poll_completed(result: int, response_code: int, _headers: PackedStringA
 	# Keep Host settings steady while a settings PATCH is still propagating
 	if is_host and not _local_settings_override.is_empty() and Time.get_ticks_msec() < _settings_lock_until_ms:
 		room_dict["settings"] = _local_settings_override.duplicate(true)
+
+	# Protect Host authoritative match state against stale in-flight GET polls
+	if is_host and (_push_in_flight or not _pending_room_patch.is_empty() or Time.get_ticks_msec() < _host_state_lock_until_ms):
+		for key_name in ["status", "match_id", "game"]:
+			if current_room_data.has(key_name):
+				var cur_v: Variant = current_room_data[key_name]
+				room_dict[key_name] = (cur_v as Dictionary).duplicate(true) if cur_v is Dictionary else cur_v
+			else:
+				room_dict.erase(key_name)
 
 	# Clock-skew-free heartbeat disconnect checks
 	var now_s: float = Time.get_ticks_msec() * 0.001

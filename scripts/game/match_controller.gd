@@ -58,7 +58,7 @@ var _attached_bot: NoirCharacter = null
 var _online_room_data: Dictionary = {}
 var _online_match_id: int = 0
 var _last_applied_action_id: int = 0
-var _last_processed_input_seq: int = -1
+var _last_processed_input_key: String = ""
 var _online_phase: String = ""
 var _online_turn_token: int = 0
 var _online_has_spun: bool = false
@@ -191,7 +191,7 @@ func stop_and_return_to_menu() -> void:
 	_online_room_data = {}
 	_online_match_id = 0
 	_last_applied_action_id = 0
-	_last_processed_input_seq = -1
+	_last_processed_input_key = ""
 	_online_phase = ""
 	_online_turn_token = 0
 	_online_has_spun = false
@@ -895,7 +895,7 @@ func enter_online_lobby(room_data: Dictionary) -> void:
 	_online_room_data = room_data.duplicate(true)
 	_online_match_id = int(room_data.get("match_id", 0))
 	_last_applied_action_id = 0
-	_last_processed_input_seq = -1
+	_last_processed_input_key = ""
 	_online_phase = "lobby"
 	_online_anim_busy = false
 	_online_game_queue.clear()
@@ -1027,23 +1027,26 @@ func sync_online_room(room_data: Dictionary) -> void:
 	if incoming_match_id > _online_match_id:
 		_begin_new_online_match_local(incoming_match_id, status == "playing")
 
-	# Host listens to guest input commands
+	# Host listens to guest input commands (composite key avoids multi-guest seq collisions)
 	if OnlineManager.is_host and status == "playing" and is_match_running:
 		var inp_raw: Variant = room_data.get("input", null)
 		if inp_raw is Dictionary:
 			var inp: Dictionary = inp_raw as Dictionary
 			var inp_match_id: int = int(inp.get("match_id", -1))
+			var inp_token: int = int(inp.get("turn_token", -1))
+			var inp_pid: String = str(inp.get("player_id", ""))
 			var inp_seq: int = int(inp.get("seq", -1))
-			if inp_match_id == _online_match_id and inp_seq > _last_processed_input_seq:
-				_last_processed_input_seq = inp_seq
-				var inp_token: int = int(inp.get("turn_token", -1))
-				if inp_token == int(_host_game_state.get("turn_token", -2)):
-					_host_handle_action(
-						str(inp.get("player_id", "")),
-						str(inp.get("type", "")),
-						int(inp.get("card_slot", -1)),
-						false
-					)
+			var inp_key: String = "%d:%d:%s:%d" % [inp_match_id, inp_token, inp_pid, inp_seq]
+			if inp_match_id == _online_match_id \
+					and inp_token == int(_host_game_state.get("turn_token", -2)) \
+					and inp_key != _last_processed_input_key:
+				_last_processed_input_key = inp_key
+				_host_handle_action(
+					inp_pid,
+					str(inp.get("type", "")),
+					int(inp.get("card_slot", -1)),
+					false
+				)
 
 	var action_id: int = int(game_dict.get("action_id", 0))
 	if action_id > _last_applied_action_id:
@@ -1055,6 +1058,7 @@ func _begin_new_online_match_local(new_match_id: int, running: bool) -> void:
 	is_online_mode = true
 	_online_match_id = new_match_id
 	_last_applied_action_id = 0
+	_last_processed_input_key = ""
 	_online_anim_busy = false
 	_online_game_queue.clear()
 	_waiting_for_player_spin = false
@@ -1146,9 +1150,9 @@ func _array_to_int_array(raw: Variant) -> Array[int]:
 	return out
 
 
-func host_start_online_match(room_data: Dictionary) -> void:
+func host_start_online_match(room_data: Dictionary) -> bool:
 	if not OnlineManager.is_in_room or not OnlineManager.is_host:
-		return
+		return false
 
 	var settings_raw: Variant = room_data.get("settings", {})
 	var settings: Dictionary = settings_raw if settings_raw is Dictionary else {}
@@ -1202,12 +1206,12 @@ func host_start_online_match(room_data: Dictionary) -> void:
 
 	if roster.size() < 2:
 		toast_requested.emit("Başlamak için en az 2 oyuncu gerekli (veya Botla Doldur'u aç).", "amber", 2.0)
-		return
+		return false
 
 	var loaded: Array[int] = _pick_random_loaded_chambers(init_bullets)
 	var init_chamber: int = (randi() % Revolver3D.CHAMBER_COUNT) if r_mode == RuleMode.NO_RESPIN_ESCALATING else 0
 	var new_match_id: int = maxi(_online_match_id, int(room_data.get("match_id", 0))) + 1
-	_last_processed_input_seq = -1
+	_last_processed_input_key = ""
 
 	_host_game_state = {
 		"action_id": 1,
@@ -1249,6 +1253,7 @@ func host_start_online_match(room_data: Dictionary) -> void:
 		"input": null,
 	})
 	_enqueue_online_game_state(_host_game_state.duplicate(true))
+	return true
 
 
 func _host_push_state(status_override: String = "playing") -> void:
@@ -1597,6 +1602,8 @@ func handle_guest_disconnected(pid: String, pname: String) -> void:
 		OnlineManager.remove_player_from_lobby(pid)
 		toast_requested.emit("%s lobiden ayrıldı." % pname, "amber", 1.8)
 		return
+	# Mark disconnected guest as left even if match already ended (prevents ghost players in rematch)
+	OnlineManager.mark_player_left_by_host(pid)
 	if not is_match_running:
 		return
 

@@ -19,6 +19,8 @@ var _current_drag_pitch: float = 0.0
 var _is_dragging: bool = false
 var _active_touch_index: int = -1
 var _time: float = 0.0
+var _orbit_mode: bool = false
+var _orbit_angle: float = 0.0
 
 var _tension_amount: float = 0.0
 var _tension_target: float = 0.0
@@ -34,9 +36,20 @@ func _ready() -> void:
 	_base_pos = table_eye_position
 	_base_look_target = table_look_target
 	global_transform = Transform3D(Basis(), _base_pos).looking_at(_base_look_target, Vector3.UP)
+	focus_menu_orbit()
+
+
+func focus_menu_orbit() -> void:
+	_orbit_mode = true
+	_allow_drag_look = false
+	_target_fov = 54.0
+	_drag_yaw_deg = 0.0
+	_drag_pitch_deg = 0.0
+	_tension_target = 0.0
 
 
 func focus_table_overview() -> void:
+	_orbit_mode = false
 	_base_pos = table_eye_position
 	_base_look_target = table_look_target
 	_target_fov = 56.0
@@ -45,6 +58,7 @@ func focus_table_overview() -> void:
 
 
 func focus_player_turn() -> void:
+	_orbit_mode = false
 	_base_pos = Vector3(0.0, 1.40, 1.22)
 	_base_look_target = Vector3(0.04, 1.15, 0.20)
 	_target_fov = 52.0
@@ -55,6 +69,7 @@ func focus_player_turn() -> void:
 
 
 func focus_bot(bot_head_world_pos: Vector3) -> void:
+	_orbit_mode = false
 	# Seated across the table, smoothly turn and lean slightly toward the active bot
 	var toward_bot: Vector3 = (bot_head_world_pos - table_eye_position).normalized()
 	_base_pos = table_eye_position + toward_bot * 0.22 + Vector3(0.0, -0.02, 0.0)
@@ -110,6 +125,10 @@ func _apply_drag(relative: Vector2) -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	if _orbit_mode:
+		_orbit_angle += delta * 0.15
+		_base_pos = Vector3(sin(_orbit_angle) * 1.88, 1.54, cos(_orbit_angle) * 1.78)
+		_base_look_target = Vector3(0.0, 0.94, 0.0)
 	var smooth: float = clampf(delta * smoothing_speed, 0.0, 1.0)
 	_current_drag_yaw = lerpf(_current_drag_yaw, _drag_yaw_deg, smooth)
 	_current_drag_pitch = lerpf(_current_drag_pitch, _drag_pitch_deg, smooth)

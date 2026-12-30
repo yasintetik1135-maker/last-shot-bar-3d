@@ -12,10 +12,14 @@ config_version=5
 
 config/name="Last Shot Bar"
 config/description="3D Noir Bar Russian Roulette"
-config/version="0.3.1-anim-and-polish"
+config/version="0.4.0-phase3-multiplayer"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.8", "Mobile")
 config/icon="res://icon.svg"
+
+[autoload]
+
+OnlineManager="*res://scripts/network/online_manager.gd"
 
 [display]
 

@@ -606,13 +606,25 @@ func play_live_shot() -> void:
 		_muzzle_sparks.emitting = true
 
 
-func spin_cylinder(extra_full_turns: int = 3) -> void:
+func sync_chamber_state(chambers: Array[int], active_chamber: int) -> void:
+	loaded_chambers.clear()
+	for c in chambers:
+		var idx: int = int(c)
+		if idx >= 0 and idx < CHAMBER_COUNT and not loaded_chambers.has(idx):
+			loaded_chambers.append(idx)
+	current_chamber = posmod(active_chamber, CHAMBER_COUNT)
+	if _cylinder_pivot and not is_spinning:
+		_cylinder_pivot.rotation.z = -float(current_chamber) * CHAMBER_STEP_RAD
+	_refresh_loaded_visuals()
+
+
+func spin_cylinder(extra_full_turns: int = 3, forced_target_chamber: int = -1) -> void:
 	if is_spinning:
 		return
 	is_spinning = true
 	spin_started.emit()
 
-	var target_chamber: int = randi() % CHAMBER_COUNT
+	var target_chamber: int = forced_target_chamber if (forced_target_chamber >= 0 and forced_target_chamber < CHAMBER_COUNT) else (randi() % CHAMBER_COUNT)
 	var delta_steps: int = (target_chamber - current_chamber + CHAMBER_COUNT) % CHAMBER_COUNT
 	if delta_steps == 0:
 		delta_steps = CHAMBER_COUNT

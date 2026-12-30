@@ -12,6 +12,10 @@ const SEAT_COUNT: int = 6
 var revolver: Revolver3D
 var bot_characters: Array[NoirCharacter] = []
 
+var _seat_nodes: Array[Node3D] = []
+var _seat_characters: Dictionary = {}
+var _is_offline_layout: bool = true
+
 var _lamp_pivot: Node3D
 var _spot_light: SpotLight3D
 var _world_env: WorldEnvironment
@@ -473,16 +477,8 @@ func _build_whiskey_glass(parent: Node3D, node_name: String, pos: Vector3) -> vo
 	glass_root.add_child(rim)
 
 
-func _build_six_stools_and_three_bots() -> void:
-	var seating_root := Node3D.new()
-	seating_root.name = "TableSeating"
-	add_child(seating_root)
-	bot_characters.clear()
-
-	# Seat 0 = Local Player (+Z).
-	# Seats 2 (right-across), 3 (center-across), 4 (left-across) = 3 named Noir Bots in full view!
-	# Seats 1 & 5 = Empty wooden stools (ready for 5-6 players later).
-	var bot_configs: Dictionary = {
+func _get_offline_bot_configs() -> Dictionary:
+	return {
 		2: {
 			"name": "Vito",
 			"style": NoirCharacter.Style.FEDORA_DETECTIVE,
@@ -506,6 +502,20 @@ func _build_six_stools_and_three_bots() -> void:
 		},
 	}
 
+
+func _build_six_stools_and_three_bots() -> void:
+	var seating_root := Node3D.new()
+	seating_root.name = "TableSeating"
+	add_child(seating_root)
+	bot_characters.clear()
+	_seat_nodes.clear()
+	_seat_characters.clear()
+
+	# Seat 0 = Local Player (+Z).
+	# Seats 2 (right-across), 3 (center-across), 4 (left-across) = 3 named Noir Bots in full view!
+	# Seats 1 & 5 = Empty wooden stools (ready for 5-6 players online).
+	var bot_configs: Dictionary = _get_offline_bot_configs()
+
 	for i in range(SEAT_COUNT):
 		var angle: float = float(i) * (TAU / float(SEAT_COUNT))
 		var seat_pos := Vector3(sin(angle) * SEAT_RING_RADIUS, 0.0, cos(angle) * SEAT_RING_RADIUS)
@@ -515,6 +525,7 @@ func _build_six_stools_and_three_bots() -> void:
 		seat_node.position = seat_pos
 		seat_node.rotation.y = angle
 		seating_root.add_child(seat_node)
+		_seat_nodes.append(seat_node)
 
 		_build_wooden_stool(seat_node)
 
@@ -527,8 +538,16 @@ func _build_six_stools_and_three_bots() -> void:
 			char_inst.coat_color = cfg["coat"]
 			char_inst.accent_color = cfg["accent"]
 			char_inst.phase_offset = cfg["phase"]
+			char_inst.show_name_tag = false
 			seat_node.add_child(char_inst)
 			bot_characters.append(char_inst)
+			_seat_characters[i] = {
+				"player_id": "offline_%d" % i,
+				"appearance": -1,
+				"node": char_inst,
+			}
+
+	_is_offline_layout = true
 
 	# Balanced warm rim/fill lights around the seating ring so Vito, Elena, AND Marcus (left) read crisply
 	var rim_positions: Array[Vector3] = [
@@ -546,6 +565,129 @@ func _build_six_stools_and_three_bots() -> void:
 		rim_fill.shadow_enabled = false
 		rim_fill.position = rim_positions[idx]
 		seating_root.add_child(rim_fill)
+
+
+static func get_visual_seats_for_count(total_count: int) -> Array[int]:
+	match clampi(total_count, 1, 6):
+		1:
+			return [0]
+		2:
+			return [0, 3]
+		3:
+			return [0, 2, 4]
+		4:
+			return [0, 2, 3, 4]
+		5:
+			return [0, 1, 2, 3, 4]
+		_:
+			return [0, 1, 2, 3, 4, 5]
+
+
+func clear_all_characters() -> void:
+	for seat_key in _seat_characters.keys():
+		var entry: Dictionary = _seat_characters[seat_key]
+		var ch: Variant = entry.get("node", null)
+		if ch != null and is_instance_valid(ch):
+			(ch as Node).queue_free()
+	_seat_characters.clear()
+	bot_characters.clear()
+
+
+func setup_offline_bots() -> void:
+	if _is_offline_layout and bot_characters.size() == 3:
+		return
+	clear_all_characters()
+	var bot_configs: Dictionary = _get_offline_bot_configs()
+	for seat_idx in [2, 3, 4]:
+		if seat_idx < 0 or seat_idx >= _seat_nodes.size():
+			continue
+		var cfg: Dictionary = bot_configs[seat_idx]
+		var char_inst := CHARACTER_SCENE.instantiate() as NoirCharacter
+		char_inst.name = "Bot_%s" % cfg["name"]
+		char_inst.character_name = cfg["name"]
+		char_inst.style = cfg["style"]
+		char_inst.coat_color = cfg["coat"]
+		char_inst.accent_color = cfg["accent"]
+		char_inst.phase_offset = cfg["phase"]
+		char_inst.show_name_tag = false
+		_seat_nodes[seat_idx].add_child(char_inst)
+		bot_characters.append(char_inst)
+		_seat_characters[seat_idx] = {
+			"player_id": "offline_%d" % seat_idx,
+			"appearance": -1,
+			"node": char_inst,
+		}
+	_is_offline_layout = true
+
+
+func sync_remote_characters(specs: Array[Dictionary]) -> Dictionary:
+	_is_offline_layout = false
+	var desired_by_seat: Dictionary = {}
+	for spec in specs:
+		var vs: int = int(spec.get("visual_seat", -1))
+		if vs <= 0 or vs >= _seat_nodes.size():
+			continue
+		desired_by_seat[vs] = spec
+
+	# Remove characters whose seat disappeared or whose identity/appearance changed
+	var existing_seats: Array = _seat_characters.keys().duplicate()
+	for seat_key in existing_seats:
+		var seat_idx: int = int(seat_key)
+		var entry: Dictionary = _seat_characters[seat_key]
+		if not desired_by_seat.has(seat_idx):
+			var old_ch: Variant = entry.get("node", null)
+			if old_ch != null and is_instance_valid(old_ch):
+				(old_ch as Node).queue_free()
+			_seat_characters.erase(seat_key)
+		else:
+			var spec: Dictionary = desired_by_seat[seat_idx]
+			var pid: String = str(spec.get("player_id", ""))
+			var app_id: int = clampi(int(spec.get("appearance", 0)), 0, NoirCharacter.APPEARANCE_PRESETS.size() - 1)
+			if str(entry.get("player_id", "")) != pid or int(entry.get("appearance", -99)) != app_id:
+				var old_ch2: Variant = entry.get("node", null)
+				if old_ch2 != null and is_instance_valid(old_ch2):
+					(old_ch2 as Node).queue_free()
+				_seat_characters.erase(seat_key)
+
+	var char_map: Dictionary = {}
+	bot_characters.clear()
+
+	for seat_key in desired_by_seat.keys():
+		var seat_idx: int = int(seat_key)
+		var spec: Dictionary = desired_by_seat[seat_key]
+		var pid: String = str(spec.get("player_id", ""))
+		var disp_name: String = str(spec.get("name", "Oyuncu"))
+		var app_id: int = clampi(int(spec.get("appearance", 0)), 0, NoirCharacter.APPEARANCE_PRESETS.size() - 1)
+
+		var char_inst: NoirCharacter = null
+		if _seat_characters.has(seat_idx):
+			char_inst = _seat_characters[seat_idx]["node"] as NoirCharacter
+			if char_inst != null and is_instance_valid(char_inst):
+				char_inst.set_display_name(disp_name, true)
+		else:
+			var preset: Dictionary = NoirCharacter.APPEARANCE_PRESETS[app_id]
+			char_inst = CHARACTER_SCENE.instantiate() as NoirCharacter
+			char_inst.name = "Remote_%d_%s" % [seat_idx, pid]
+			char_inst.character_name = disp_name
+			char_inst.style = preset["style"] as NoirCharacter.Style
+			char_inst.coat_color = preset["coat"] as Color
+			char_inst.accent_color = preset["accent"] as Color
+			char_inst.appearance_id = app_id
+			char_inst.phase_offset = float(seat_idx) * 1.1
+			char_inst.show_name_tag = true
+			_seat_nodes[seat_idx].add_child(char_inst)
+			_seat_characters[seat_idx] = {
+				"player_id": pid,
+				"appearance": app_id,
+				"node": char_inst,
+			}
+
+		if char_inst != null and is_instance_valid(char_inst):
+			bot_characters.append(char_inst)
+			if not pid.is_empty():
+				char_map[pid] = char_inst
+
+	return char_map
 
 
 func _build_wooden_stool(parent: Node3D) -> void:

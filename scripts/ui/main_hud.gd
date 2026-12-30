@@ -9,6 +9,27 @@ signal emote_selected(text: String)
 signal mute_toggled
 signal restart_requested
 
+signal profile_updated(player_name: String, appearance_id: int)
+signal create_room_requested(settings: Dictionary)
+signal join_room_requested(code: String)
+signal leave_room_requested
+signal lobby_settings_changed(settings: Dictionary)
+signal lobby_start_requested
+signal online_rematch_requested
+signal online_return_lobby_requested
+signal return_to_menu_requested
+signal online_url_saved(url: String)
+signal online_url_reset
+signal online_url_test_requested(url: String)
+
+enum UIMode {
+	MAIN_MENU = 0,
+	OFFLINE_SETUP = 1,
+	ONLINE_LOBBY = 2,
+	IN_MATCH = 3,
+	MATCH_END = 4,
+}
+
 const EMOTE_LINES: Array[String] = [
 	"Terledin mi?",
 	"Sıra sende",
@@ -22,16 +43,35 @@ var _vignette_tween: Tween
 var _flash_tween: Tween
 
 var _safe_margin: MarginContainer
+var _root_vbox: VBoxContainer
+var _top_bar: HBoxContainer
+var _bottom_bar: HBoxContainer
+
+var _inmatch_left_panel: PanelContainer
 var _fps_label: Label
 var _round_alive_label: Label
 var _mute_btn: Button
+var _exit_match_btn: Button
+var _room_badge_panel: PanelContainer
+var _room_badge_label: Label
 
 var _turn_panel: PanelContainer
 var _turn_banner_label: Label
 var _odds_label: Label
+var _afk_panel: PanelContainer
+var _afk_label: Label
 var _spectator_panel: PanelContainer
 var _spectator_sub_label: Label
 
+# Lobby top elements inside _top_bar
+var _lobby_code_panel: PanelContainer
+var _lobby_code_label: Label
+var _lobby_copy_btn: Button
+var _lobby_seats_count_label: Label
+var _lobby_roster_panel: PanelContainer
+var _lobby_roster_vbox: VBoxContainer
+
+var _roster_panel: PanelContainer
 var _roster_vbox: VBoxContainer
 
 var _toast_panel: PanelContainer
@@ -49,31 +89,90 @@ var _player_emote_label: Label
 var _player_emote_tween: Tween
 var _spectator_restart_btn: Button
 
+# Lobby bottom dock inside _bottom_bar
+var _lobby_bottom_panel: PanelContainer
+var _lobby_host_controls: VBoxContainer
+var _lobby_mode_btn: Button
+var _lobby_bullet_btns: Array[Button] = []
+var _lobby_esc_btn: Button
+var _lobby_cards_btn: Button
+var _lobby_fill_bots_btn: Button
+var _lobby_seats_btn: Button
+var _lobby_guest_info_label: Label
+var _lobby_leave_btn: Button
+var _lobby_start_btn: Button
+
+# Main Menu overlay
+var _menu_backdrop: CenterContainer
+var _menu_name_edit: LineEdit
+var _menu_server_badge: Label
+var _menu_appearance_btns: Array[Button] = []
+var _menu_create_btn: Button
+var _menu_join_btn: Button
+var _menu_offline_btn: Button
+var _menu_rules_btn: Button
+var _menu_settings_btn: Button
+var _menu_status_label: Label
+
+# Join Room modal
+var _join_modal: CenterContainer
+var _join_code_edit: LineEdit
+var _join_status_label: Label
+var _join_confirm_btn: Button
+
+# Online Settings modal
+var _settings_modal: CenterContainer
+var _settings_url_edit: LineEdit
+var _settings_status_label: Label
+
+# Shared Offline Setup / Match End overlay
 var _overlay_backdrop: CenterContainer
 var _overlay_title: Label
 var _overlay_subtitle: Label
 var _overlay_stats: Label
+var _overlay_offline_controls: VBoxContainer
 var _mode_classic_btn: Button
 var _mode_escalating_btn: Button
 var _bullet_btns: Array[Button] = []
 var _escalating_toggle_btn: Button
 var _cards_toggle_btn: Button
+var _overlay_guest_wait_label: Label
+var _overlay_btn_row: HBoxContainer
 var _overlay_start_btn: Button
+var _overlay_secondary_btn: Button
+var _overlay_menu_btn: Button
 
+var _ui_mode: UIMode = UIMode.MAIN_MENU
 var _selected_mode: int = MatchController.RuleMode.SPIN_EVERY_TURN
 var _selected_bullets: int = 1
 var _escalating_table: bool = true
 var _bar_cards_enabled: bool = true
+var _lobby_fill_bots: bool = true
+var _lobby_max_seats: int = 4
+var _lobby_is_host: bool = false
+var _current_room_code: String = ""
+var _is_online_match: bool = false
+var _is_online_end: bool = false
+var _is_online_end_host: bool = false
+
+var _profile_name: String = "Oyuncu"
+var _profile_appearance: int = 0
+var _server_configured: bool = false
 var _is_spectating: bool = false
 var _fps_timer: float = 0.0
+var _copy_reset_gen: int = 0
 
 
 func _ready() -> void:
 	_build_screen_fx()
 	_build_ui()
+	_build_main_menu()
+	_build_join_modal()
+	_build_settings_modal()
+	_build_overlay()
 	_apply_safe_area_margins()
 	get_viewport().size_changed.connect(_apply_safe_area_margins)
-	show_start_overlay()
+	show_main_menu()
 
 
 func _process(delta: float) -> void:
@@ -97,17 +196,27 @@ func _make_style(bg: Color, border: Color, radius: int = 10, pad_h: int = 12, pa
 	return sb
 
 
-func _style_button(btn: Button, bg: Color, border: Color, font_size: int = 16, min_size: Vector2 = Vector2(180, 50)) -> void:
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 11, 14, 8))
-	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.14), border.lightened(0.12), 11, 14, 8))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.18), border, 11, 14, 8))
-	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.12, 0.10, 0.10, 0.50), Color(0.32, 0.28, 0.26, 0.30), 11, 14, 8))
+func _style_button(btn: Button, bg: Color, border: Color, font_size: int = 16, min_size: Vector2 = Vector2(160, 46)) -> void:
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 11, 14, 7))
+	btn.add_theme_stylebox_override("hover", _make_style(bg.lightened(0.14), border.lightened(0.12), 11, 14, 7))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.18), border, 11, 14, 7))
+	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.12, 0.10, 0.10, 0.50), Color(0.32, 0.28, 0.26, 0.30), 11, 14, 7))
 	btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.86))
 	btn.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.92))
 	btn.add_theme_color_override("font_disabled_color", Color(0.54, 0.50, 0.46))
 	btn.add_theme_font_size_override("font_size", font_size)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.custom_minimum_size = min_size
+
+
+func _style_line_edit(le: LineEdit, font_size: int = 16, min_size: Vector2 = Vector2(200, 42)) -> void:
+	le.add_theme_stylebox_override("normal", _make_style(Color(0.05, 0.04, 0.038, 0.94), Color(0.76, 0.58, 0.28, 0.65), 10, 12, 6))
+	le.add_theme_stylebox_override("focus", _make_style(Color(0.07, 0.055, 0.05, 0.98), Color(0.98, 0.78, 0.38, 0.95), 10, 12, 6))
+	le.add_theme_color_override("font_color", Color(0.98, 0.94, 0.84))
+	le.add_theme_color_override("font_placeholder_color", Color(0.56, 0.50, 0.44))
+	le.add_theme_color_override("caret_color", Color(0.98, 0.78, 0.38))
+	le.add_theme_font_size_override("font_size", font_size)
+	le.custom_minimum_size = min_size
 
 
 func _build_screen_fx() -> void:
@@ -153,67 +262,93 @@ func _build_ui() -> void:
 	_safe_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_safe_margin)
 
-	var root_vbox := VBoxContainer.new()
-	root_vbox.name = "RootVBox"
-	root_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_safe_margin.add_child(root_vbox)
+	_root_vbox = VBoxContainer.new()
+	_root_vbox.name = "RootVBox"
+	_root_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_root_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_root_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_safe_margin.add_child(_root_vbox)
 
 	# --- TOP HUD ROW ---
-	var top_bar := HBoxContainer.new()
-	top_bar.name = "TopBar"
-	top_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root_vbox.add_child(top_bar)
+	_top_bar = HBoxContainer.new()
+	_top_bar.name = "TopBar"
+	_top_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root_vbox.add_child(_top_bar)
 
-	# Top-Left: FPS + Round/Alive + Mute Button
+	# Top-Left: FPS + Round/Alive + Mute + Exit/Menu
 	var left_hbox := HBoxContainer.new()
-	left_hbox.add_theme_constant_override("separation", 8)
+	left_hbox.add_theme_constant_override("separation", 6)
 	left_hbox.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	left_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(left_hbox)
+	_top_bar.add_child(left_hbox)
 
-	var left_panel := PanelContainer.new()
-	left_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.06, 0.055, 0.82), Color(0.76, 0.58, 0.28, 0.45), 10, 12, 6))
-	left_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_hbox.add_child(left_panel)
+	_inmatch_left_panel = PanelContainer.new()
+	_inmatch_left_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.06, 0.055, 0.82), Color(0.76, 0.58, 0.28, 0.45), 10, 10, 5))
+	_inmatch_left_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_hbox.add_child(_inmatch_left_panel)
 
 	var left_vbox := VBoxContainer.new()
 	left_vbox.add_theme_constant_override("separation", 2)
 	left_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_panel.add_child(left_vbox)
+	_inmatch_left_panel.add_child(left_vbox)
 
 	_fps_label = Label.new()
 	_fps_label.text = "FPS: 60"
-	_fps_label.add_theme_font_size_override("font_size", 14)
+	_fps_label.add_theme_font_size_override("font_size", 13)
 	_fps_label.add_theme_color_override("font_color", Color(0.95, 0.78, 0.42))
 	left_vbox.add_child(_fps_label)
 
 	_round_alive_label = Label.new()
 	_round_alive_label.text = "TUR 1 • 4 / 4 HAYATTA"
-	_round_alive_label.add_theme_font_size_override("font_size", 13)
+	_round_alive_label.add_theme_font_size_override("font_size", 12)
 	_round_alive_label.add_theme_color_override("font_color", Color(0.90, 0.84, 0.74))
 	left_vbox.add_child(_round_alive_label)
 
 	_mute_btn = Button.new()
 	_mute_btn.text = "SES: AÇIK"
-	_style_button(_mute_btn, Color(0.10, 0.09, 0.08, 0.84), Color(0.72, 0.56, 0.30, 0.55), 13, Vector2(92, 42))
+	_style_button(_mute_btn, Color(0.10, 0.09, 0.08, 0.84), Color(0.72, 0.56, 0.30, 0.55), 12, Vector2(84, 38))
 	_mute_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_mute_btn.pressed.connect(func() -> void: mute_toggled.emit())
 	left_hbox.add_child(_mute_btn)
 
+	_exit_match_btn = Button.new()
+	_exit_match_btn.text = "MENÜ"
+	_style_button(_exit_match_btn, Color(0.24, 0.10, 0.10, 0.86), Color(0.84, 0.38, 0.32, 0.60), 12, Vector2(68, 38))
+	_exit_match_btn.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_exit_match_btn.pressed.connect(func() -> void:
+		if _is_online_match:
+			leave_room_requested.emit()
+		else:
+			return_to_menu_requested.emit()
+	)
+	left_hbox.add_child(_exit_match_btn)
+
+	_room_badge_panel = PanelContainer.new()
+	_room_badge_panel.add_theme_stylebox_override("panel", _make_style(Color(0.10, 0.14, 0.20, 0.86), Color(0.46, 0.72, 0.94, 0.65), 10, 10, 6))
+	_room_badge_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_room_badge_panel.visible = false
+	_room_badge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_hbox.add_child(_room_badge_panel)
+
+	_room_badge_label = Label.new()
+	_room_badge_label.text = "ODA: ----"
+	_room_badge_label.add_theme_font_size_override("font_size", 12)
+	_room_badge_label.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
+	_room_badge_panel.add_child(_room_badge_label)
+
 	var sp_l := Control.new()
 	sp_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(sp_l)
+	_top_bar.add_child(sp_l)
 
-	# Top-Center: EITHER Active Turn Panel OR Single Clean Spectator Strip (never both!)
+	# Top-Center: Active Turn + AFK Timer OR Single Spectator Strip OR Lobby Code Pill
 	var center_vbox := VBoxContainer.new()
 	center_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	center_vbox.add_theme_constant_override("separation", 4)
 	center_vbox.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	center_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(center_vbox)
+	_top_bar.add_child(center_vbox)
 
 	_turn_panel = PanelContainer.new()
 	_turn_panel.add_theme_stylebox_override("panel", _make_style(Color(0.08, 0.065, 0.06, 0.86), Color(0.86, 0.64, 0.30, 0.65), 12, 16, 7))
@@ -236,6 +371,19 @@ func _build_ui() -> void:
 	_odds_label.add_theme_font_size_override("font_size", 14)
 	_odds_label.add_theme_color_override("font_color", Color(0.94, 0.54, 0.32))
 	turn_hbox.add_child(_odds_label)
+
+	_afk_panel = PanelContainer.new()
+	_afk_panel.add_theme_stylebox_override("panel", _make_style(Color(0.24, 0.14, 0.05, 0.90), Color(0.95, 0.70, 0.28, 0.85), 10, 12, 3))
+	_afk_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_afk_panel.visible = false
+	_afk_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center_vbox.add_child(_afk_panel)
+
+	_afk_label = Label.new()
+	_afk_label.text = "⏱ 15s"
+	_afk_label.add_theme_font_size_override("font_size", 13)
+	_afk_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.56))
+	_afk_panel.add_child(_afk_label)
 
 	_spectator_panel = PanelContainer.new()
 	_spectator_panel.add_theme_stylebox_override("panel", _make_style(Color(0.42, 0.09, 0.09, 0.90), Color(0.96, 0.42, 0.36, 0.80), 12, 18, 7))
@@ -260,29 +408,69 @@ func _build_ui() -> void:
 	_spectator_sub_label.add_theme_color_override("font_color", Color(1.0, 0.80, 0.55))
 	spec_hbox.add_child(_spectator_sub_label)
 
+	# Online Lobby Room Code Pill
+	_lobby_code_panel = PanelContainer.new()
+	_lobby_code_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.06, 0.055, 0.92), Color(0.96, 0.74, 0.32, 0.90), 14, 16, 8))
+	_lobby_code_panel.visible = false
+	center_vbox.add_child(_lobby_code_panel)
+
+	var lcode_hbox := HBoxContainer.new()
+	lcode_hbox.add_theme_constant_override("separation", 12)
+	lcode_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_lobby_code_panel.add_child(lcode_hbox)
+
+	_lobby_code_label = Label.new()
+	_lobby_code_label.text = "ODA KODU: ----"
+	_lobby_code_label.add_theme_font_size_override("font_size", 20)
+	_lobby_code_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.44))
+	lcode_hbox.add_child(_lobby_code_label)
+
+	_lobby_copy_btn = Button.new()
+	_lobby_copy_btn.text = "KODU KOPYALA"
+	_style_button(_lobby_copy_btn, Color(0.18, 0.30, 0.44, 0.94), Color(0.50, 0.78, 0.98, 0.88), 13, Vector2(138, 36))
+	_lobby_copy_btn.pressed.connect(_on_copy_code_pressed)
+	lcode_hbox.add_child(_lobby_copy_btn)
+
+	_lobby_seats_count_label = Label.new()
+	_lobby_seats_count_label.text = "1 / 4 KOLTUK"
+	_lobby_seats_count_label.add_theme_font_size_override("font_size", 13)
+	_lobby_seats_count_label.add_theme_color_override("font_color", Color(0.86, 0.82, 0.74))
+	lcode_hbox.add_child(_lobby_seats_count_label)
+
 	var sp_r := Control.new()
 	sp_r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(sp_r)
+	_top_bar.add_child(sp_r)
 
-	# Top-Right: Clean 3-Column Non-Overlapping Roster
-	var roster_panel := PanelContainer.new()
-	roster_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.06, 0.055, 0.84), Color(0.70, 0.54, 0.30, 0.44), 10, 12, 7))
-	roster_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	roster_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(roster_panel)
+	# Top-Right: In-Match Roster
+	_roster_panel = PanelContainer.new()
+	_roster_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.06, 0.055, 0.84), Color(0.70, 0.54, 0.30, 0.44), 10, 12, 7))
+	_roster_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_roster_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_top_bar.add_child(_roster_panel)
 
 	_roster_vbox = VBoxContainer.new()
-	_roster_vbox.add_theme_constant_override("separation", 4)
+	_roster_vbox.add_theme_constant_override("separation", 3)
 	_roster_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	roster_panel.add_child(_roster_vbox)
+	_roster_panel.add_child(_roster_vbox)
+
+	# Top-Right: Lobby Live Seats Panel
+	_lobby_roster_panel = PanelContainer.new()
+	_lobby_roster_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.06, 0.055, 0.88), Color(0.84, 0.64, 0.30, 0.60), 10, 12, 8))
+	_lobby_roster_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_lobby_roster_panel.visible = false
+	_top_bar.add_child(_lobby_roster_panel)
+
+	_lobby_roster_vbox = VBoxContainer.new()
+	_lobby_roster_vbox.add_theme_constant_override("separation", 4)
+	_lobby_roster_panel.add_child(_lobby_roster_vbox)
 
 	# --- MIDDLE AREA: DRAMATIC TOAST ---
 	var mid_center := CenterContainer.new()
 	mid_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	mid_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mid_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root_vbox.add_child(mid_center)
+	_root_vbox.add_child(mid_center)
 
 	_toast_panel = PanelContainer.new()
 	_toast_panel.add_theme_stylebox_override("panel", _make_style(Color(0.08, 0.06, 0.05, 0.88), Color(0.92, 0.68, 0.30, 0.85), 14, 24, 12))
@@ -293,28 +481,31 @@ func _build_ui() -> void:
 	_toast_label = Label.new()
 	_toast_label.text = ""
 	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast_label.add_theme_font_size_override("font_size", 22)
+	_toast_label.add_theme_font_size_override("font_size", 21)
 	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.82))
 	_toast_panel.add_child(_toast_label)
 
 	# --- BOTTOM CONTROLS ROW ---
-	var bottom_bar := HBoxContainer.new()
-	bottom_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom_bar.alignment = BoxContainer.ALIGNMENT_END
-	bottom_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root_vbox.add_child(bottom_bar)
+	_bottom_bar = HBoxContainer.new()
+	_bottom_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bottom_bar.alignment = BoxContainer.ALIGNMENT_END
+	_bottom_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root_vbox.add_child(_bottom_bar)
 
-	# Bottom-Left: Player Bar Cards (up to 2 compact cards)
+	# Bottom-Left: Player Bar Cards (hidden automatically when spectating!)
 	_cards_hbox = HBoxContainer.new()
 	_cards_hbox.add_theme_constant_override("separation", 8)
 	_cards_hbox.size_flags_vertical = Control.SIZE_SHRINK_END
 	_cards_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_bar.add_child(_cards_hbox)
+	_bottom_bar.add_child(_cards_hbox)
+
+	# Bottom-Left/Center: Online Lobby Compact Dock
+	_build_lobby_bottom_dock()
 
 	var b_sp_l := Control.new()
 	b_sp_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_sp_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_bar.add_child(b_sp_l)
+	_bottom_bar.add_child(b_sp_l)
 
 	# Bottom-Center: Player Action Buttons
 	_action_bar = HBoxContainer.new()
@@ -322,7 +513,7 @@ func _build_ui() -> void:
 	_action_bar.visible = false
 	_action_bar.size_flags_vertical = Control.SIZE_SHRINK_END
 	_action_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_bar.add_child(_action_bar)
+	_bottom_bar.add_child(_action_bar)
 
 	_spin_btn = Button.new()
 	_spin_btn.text = "SİLİNDİRİ ÇEVİR"
@@ -339,16 +530,16 @@ func _build_ui() -> void:
 	var b_sp_r := Control.new()
 	b_sp_r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_sp_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_bar.add_child(b_sp_r)
+	_bottom_bar.add_child(b_sp_r)
 
 	# Bottom-Right: Emote Menu + Spectator Restart Button
 	var right_bottom_vbox := VBoxContainer.new()
 	right_bottom_vbox.add_theme_constant_override("separation", 8)
 	right_bottom_vbox.size_flags_vertical = Control.SIZE_SHRINK_END
 	right_bottom_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_bar.add_child(right_bottom_vbox)
+	_bottom_bar.add_child(right_bottom_vbox)
 
-	# Compact 2D HUD speech bubble for the local player's emotes (never blocks 3D center view!)
+	# Compact 2D HUD speech bubble for the local player's (or spectator's) emotes
 	_player_emote_bubble = PanelContainer.new()
 	_player_emote_bubble.add_theme_stylebox_override("panel", _make_style(Color(0.08, 0.065, 0.055, 0.88), Color(0.92, 0.72, 0.34, 0.78), 12, 14, 7))
 	_player_emote_bubble.visible = false
@@ -401,7 +592,442 @@ func _build_ui() -> void:
 	_spectator_restart_btn.pressed.connect(func() -> void: restart_requested.emit())
 	right_btn_hbox.add_child(_spectator_restart_btn)
 
-	_build_overlay()
+
+func _build_lobby_bottom_dock() -> void:
+	_lobby_bottom_panel = PanelContainer.new()
+	_lobby_bottom_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.05, 0.045, 0.90), Color(0.86, 0.64, 0.28, 0.72), 14, 14, 10))
+	_lobby_bottom_panel.size_flags_vertical = Control.SIZE_SHRINK_END
+	_lobby_bottom_panel.visible = false
+	_bottom_bar.add_child(_lobby_bottom_panel)
+
+	var dock_vbox := VBoxContainer.new()
+	dock_vbox.add_theme_constant_override("separation", 8)
+	_lobby_bottom_panel.add_child(dock_vbox)
+
+	_lobby_host_controls = VBoxContainer.new()
+	_lobby_host_controls.add_theme_constant_override("separation", 6)
+	dock_vbox.add_child(_lobby_host_controls)
+
+	var row1 := HBoxContainer.new()
+	row1.add_theme_constant_override("separation", 6)
+	_lobby_host_controls.add_child(row1)
+
+	_lobby_mode_btn = Button.new()
+	_lobby_mode_btn.pressed.connect(func() -> void:
+		_selected_mode = MatchController.RuleMode.NO_RESPIN_ESCALATING if _selected_mode == MatchController.RuleMode.SPIN_EVERY_TURN else MatchController.RuleMode.SPIN_EVERY_TURN
+		_refresh_lobby_controls()
+		_emit_lobby_settings()
+	)
+	row1.add_child(_lobby_mode_btn)
+
+	_lobby_bullet_btns.clear()
+	for b in [1, 2, 3]:
+		var bb := Button.new()
+		bb.text = "%d Mermi" % b
+		var b_val: int = b
+		bb.pressed.connect(func() -> void:
+			_selected_bullets = b_val
+			_refresh_lobby_controls()
+			_emit_lobby_settings()
+		)
+		row1.add_child(bb)
+		_lobby_bullet_btns.append(bb)
+
+	_lobby_seats_btn = Button.new()
+	_lobby_seats_btn.pressed.connect(func() -> void:
+		_lobby_max_seats = 2 if _lobby_max_seats >= 6 else (_lobby_max_seats + 1)
+		_refresh_lobby_controls()
+		_emit_lobby_settings()
+	)
+	row1.add_child(_lobby_seats_btn)
+
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 6)
+	_lobby_host_controls.add_child(row2)
+
+	_lobby_esc_btn = Button.new()
+	_lobby_esc_btn.pressed.connect(func() -> void:
+		_escalating_table = not _escalating_table
+		_refresh_lobby_controls()
+		_emit_lobby_settings()
+	)
+	row2.add_child(_lobby_esc_btn)
+
+	_lobby_cards_btn = Button.new()
+	_lobby_cards_btn.pressed.connect(func() -> void:
+		_bar_cards_enabled = not _bar_cards_enabled
+		_refresh_lobby_controls()
+		_emit_lobby_settings()
+	)
+	row2.add_child(_lobby_cards_btn)
+
+	_lobby_fill_bots_btn = Button.new()
+	_lobby_fill_bots_btn.pressed.connect(func() -> void:
+		_lobby_fill_bots = not _lobby_fill_bots
+		_refresh_lobby_controls()
+		_emit_lobby_settings()
+	)
+	row2.add_child(_lobby_fill_bots_btn)
+
+	_lobby_guest_info_label = Label.new()
+	_lobby_guest_info_label.text = "Oda kurucusunun oyunu başlatması bekleniyor..."
+	_lobby_guest_info_label.add_theme_font_size_override("font_size", 13)
+	_lobby_guest_info_label.add_theme_color_override("font_color", Color(0.92, 0.84, 0.72))
+	_lobby_guest_info_label.visible = false
+	dock_vbox.add_child(_lobby_guest_info_label)
+
+	var action_row := HBoxContainer.new()
+	action_row.add_theme_constant_override("separation", 10)
+	dock_vbox.add_child(action_row)
+
+	_lobby_leave_btn = Button.new()
+	_lobby_leave_btn.text = "ODADAN ÇIK"
+	_style_button(_lobby_leave_btn, Color(0.32, 0.11, 0.11, 0.92), Color(0.88, 0.40, 0.36, 0.78), 14, Vector2(138, 42))
+	_lobby_leave_btn.pressed.connect(func() -> void: leave_room_requested.emit())
+	action_row.add_child(_lobby_leave_btn)
+
+	_lobby_start_btn = Button.new()
+	_lobby_start_btn.text = "OYUNU BAŞLAT"
+	_style_button(_lobby_start_btn, Color(0.58, 0.30, 0.08, 0.96), Color(0.98, 0.76, 0.36, 0.95), 16, Vector2(210, 44))
+	_lobby_start_btn.pressed.connect(func() -> void: lobby_start_requested.emit())
+	action_row.add_child(_lobby_start_btn)
+
+
+func _build_main_menu() -> void:
+	_menu_backdrop = CenterContainer.new()
+	_menu_backdrop.name = "MainMenuOverlay"
+	_menu_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_menu_backdrop)
+
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.045, 0.04, 0.90), Color(0.88, 0.66, 0.30, 0.82), 16, 26, 18))
+	card.custom_minimum_size = Vector2(580, 0)
+	_menu_backdrop.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	card.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "LAST SHOT BAR"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 30)
+	title.add_theme_color_override("font_color", Color(0.98, 0.80, 0.44))
+	vbox.add_child(title)
+
+	var sub := Label.new()
+	sub.text = "3D Noir Rus Ruleti • Online Arkadaşlarınla veya Botlarla"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 13)
+	sub.add_theme_color_override("font_color", Color(0.82, 0.76, 0.68))
+	vbox.add_child(sub)
+
+	# Profile Name + Server status badge
+	var profile_hbox := HBoxContainer.new()
+	profile_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	profile_hbox.add_theme_constant_override("separation", 10)
+	vbox.add_child(profile_hbox)
+
+	var name_lbl := Label.new()
+	name_lbl.text = "ADIN:"
+	name_lbl.add_theme_font_size_override("font_size", 14)
+	name_lbl.add_theme_color_override("font_color", Color(0.92, 0.82, 0.64))
+	profile_hbox.add_child(name_lbl)
+
+	_menu_name_edit = LineEdit.new()
+	_menu_name_edit.max_length = 14
+	_menu_name_edit.placeholder_text = "Oyuncu Adı"
+	_menu_name_edit.text = _profile_name
+	_style_line_edit(_menu_name_edit, 15, Vector2(210, 40))
+	_menu_name_edit.text_changed.connect(func(new_txt: String) -> void:
+		_profile_name = new_txt
+		profile_updated.emit(_profile_name, _profile_appearance)
+	)
+	profile_hbox.add_child(_menu_name_edit)
+
+	_menu_server_badge = Label.new()
+	_menu_server_badge.text = "● Sunucu: Ayarlanmadı"
+	_menu_server_badge.add_theme_font_size_override("font_size", 12)
+	_menu_server_badge.add_theme_color_override("font_color", Color(0.98, 0.72, 0.34))
+	profile_hbox.add_child(_menu_server_badge)
+
+	# 6 Appearance Preset Swatches
+	var app_lbl := Label.new()
+	app_lbl.text = "KARAKTER GÖRÜNÜMÜ"
+	app_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	app_lbl.add_theme_font_size_override("font_size", 12)
+	app_lbl.add_theme_color_override("font_color", Color(0.76, 0.70, 0.62))
+	vbox.add_child(app_lbl)
+
+	var app_hbox := HBoxContainer.new()
+	app_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	app_hbox.add_theme_constant_override("separation", 6)
+	vbox.add_child(app_hbox)
+
+	_menu_appearance_btns.clear()
+	for idx in range(NoirCharacter.APPEARANCE_PRESETS.size()):
+		var preset: Dictionary = NoirCharacter.APPEARANCE_PRESETS[idx]
+		var ab := Button.new()
+		ab.text = str(preset["name"])
+		var a_id: int = idx
+		ab.pressed.connect(func() -> void:
+			_profile_appearance = a_id
+			_refresh_appearance_swatches()
+			profile_updated.emit(_menu_name_edit.text, _profile_appearance)
+		)
+		app_hbox.add_child(ab)
+		_menu_appearance_btns.append(ab)
+	_refresh_appearance_swatches()
+
+	# Online Row: ODA KUR + ODAYA KATIL
+	var online_hbox := HBoxContainer.new()
+	online_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	online_hbox.add_theme_constant_override("separation", 12)
+	vbox.add_child(online_hbox)
+
+	_menu_create_btn = Button.new()
+	_menu_create_btn.text = "ODA KUR (ONLİNE)"
+	_style_button(_menu_create_btn, Color(0.58, 0.30, 0.08, 0.96), Color(0.98, 0.76, 0.36, 0.95), 16, Vector2(246, 50))
+	_menu_create_btn.pressed.connect(func() -> void:
+		profile_updated.emit(_menu_name_edit.text, _profile_appearance)
+		_menu_status_label.text = "Oda oluşturuluyor..."
+		_menu_status_label.visible = true
+		create_room_requested.emit(_collect_lobby_settings())
+	)
+	online_hbox.add_child(_menu_create_btn)
+
+	_menu_join_btn = Button.new()
+	_menu_join_btn.text = "ODAYA KATIL (ONLİNE)"
+	_style_button(_menu_join_btn, Color(0.16, 0.28, 0.42, 0.95), Color(0.48, 0.78, 0.98, 0.92), 16, Vector2(246, 50))
+	_menu_join_btn.pressed.connect(func() -> void:
+		profile_updated.emit(_menu_name_edit.text, _profile_appearance)
+		show_join_modal()
+	)
+	online_hbox.add_child(_menu_join_btn)
+
+	# Offline + Rules + Online Settings Row
+	var bottom_row := HBoxContainer.new()
+	bottom_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	bottom_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(bottom_row)
+
+	_menu_offline_btn = Button.new()
+	_menu_offline_btn.text = "BOTLARLA OYNA (ÇEVRİMDIŞI)"
+	_style_button(_menu_offline_btn, Color(0.44, 0.13, 0.12, 0.95), Color(0.94, 0.46, 0.38, 0.88), 14, Vector2(242, 44))
+	_menu_offline_btn.pressed.connect(func() -> void:
+		profile_updated.emit(_menu_name_edit.text, _profile_appearance)
+		_start_offline_match_now()
+	)
+	bottom_row.add_child(_menu_offline_btn)
+
+	_menu_rules_btn = Button.new()
+	_menu_rules_btn.text = "KURALLAR"
+	_style_button(_menu_rules_btn, Color(0.16, 0.13, 0.11, 0.90), Color(0.68, 0.56, 0.36, 0.65), 13, Vector2(106, 44))
+	_menu_rules_btn.pressed.connect(func() -> void: show_offline_setup_overlay())
+	bottom_row.add_child(_menu_rules_btn)
+
+	_menu_settings_btn = Button.new()
+	_menu_settings_btn.text = "ONLİNE AYARLARI"
+	_style_button(_menu_settings_btn, Color(0.14, 0.14, 0.16, 0.90), Color(0.62, 0.68, 0.76, 0.70), 13, Vector2(150, 44))
+	_menu_settings_btn.pressed.connect(func() -> void: show_online_settings_modal(""))
+	bottom_row.add_child(_menu_settings_btn)
+
+	_menu_status_label = Label.new()
+	_menu_status_label.text = ""
+	_menu_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_menu_status_label.add_theme_font_size_override("font_size", 13)
+	_menu_status_label.add_theme_color_override("font_color", Color(1.0, 0.76, 0.44))
+	_menu_status_label.visible = false
+	vbox.add_child(_menu_status_label)
+
+
+func _build_join_modal() -> void:
+	_join_modal = CenterContainer.new()
+	_join_modal.name = "JoinRoomModal"
+	_join_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_join_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	_join_modal.visible = false
+	add_child(_join_modal)
+
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.05, 0.045, 0.96), Color(0.50, 0.78, 0.98, 0.88), 16, 28, 20))
+	card.custom_minimum_size = Vector2(400, 0)
+	_join_modal.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	card.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "ODAYA KATIL"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
+	vbox.add_child(title)
+
+	var info := Label.new()
+	info.text = "Arkadaşının paylaştığı 4 haneli oda kodunu gir:"
+	info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	info.add_theme_font_size_override("font_size", 13)
+	info.add_theme_color_override("font_color", Color(0.84, 0.80, 0.74))
+	vbox.add_child(info)
+
+	var code_row := HBoxContainer.new()
+	code_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	code_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(code_row)
+
+	_join_code_edit = LineEdit.new()
+	_join_code_edit.max_length = 4
+	_join_code_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_join_code_edit.placeholder_text = "4821"
+	_join_code_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+	_style_line_edit(_join_code_edit, 26, Vector2(180, 50))
+	code_row.add_child(_join_code_edit)
+
+	var paste_btn := Button.new()
+	paste_btn.text = "YAPIŞTIR"
+	_style_button(paste_btn, Color(0.18, 0.16, 0.14, 0.92), Color(0.68, 0.60, 0.44, 0.68), 13, Vector2(104, 50))
+	paste_btn.pressed.connect(func() -> void:
+		var clip: String = DisplayServer.clipboard_get().strip_edges()
+		if clip.length() > 4:
+			clip = clip.substr(0, 4)
+		_join_code_edit.text = clip
+	)
+	code_row.add_child(paste_btn)
+
+	_join_status_label = Label.new()
+	_join_status_label.text = ""
+	_join_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_join_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_join_status_label.add_theme_font_size_override("font_size", 13)
+	_join_status_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.46))
+	_join_status_label.visible = false
+	vbox.add_child(_join_status_label)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(btn_row)
+
+	var back_btn := Button.new()
+	back_btn.text = "GERİ"
+	_style_button(back_btn, Color(0.18, 0.14, 0.13, 0.92), Color(0.55, 0.48, 0.42, 0.65), 14, Vector2(118, 44))
+	back_btn.pressed.connect(func() -> void: _join_modal.visible = false)
+	btn_row.add_child(back_btn)
+
+	_join_confirm_btn = Button.new()
+	_join_confirm_btn.text = "KATIL"
+	_style_button(_join_confirm_btn, Color(0.16, 0.34, 0.48, 0.96), Color(0.50, 0.80, 1.0, 0.94), 16, Vector2(150, 44))
+	_join_confirm_btn.pressed.connect(func() -> void:
+		_join_status_label.text = "Odaya bağlanılıyor..."
+		_join_status_label.add_theme_color_override("font_color", Color(0.95, 0.82, 0.48))
+		_join_status_label.visible = true
+		join_room_requested.emit(_join_code_edit.text.strip_edges())
+	)
+	btn_row.add_child(_join_confirm_btn)
+
+
+func _build_settings_modal() -> void:
+	_settings_modal = CenterContainer.new()
+	_settings_modal.name = "OnlineSettingsModal"
+	_settings_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_modal.visible = false
+	add_child(_settings_modal)
+
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.05, 0.045, 0.96), Color(0.86, 0.66, 0.30, 0.86), 16, 26, 20))
+	card.custom_minimum_size = Vector2(560, 0)
+	_settings_modal.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	card.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "ONLİNE AYARLARI — SUNUCU URL"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 20)
+	title.add_theme_color_override("font_color", Color(0.98, 0.82, 0.46))
+	vbox.add_child(title)
+
+	var hint := Label.new()
+	hint.text = "Ücretsiz Firebase Realtime Database URL'sini yapıştırın.\n(Adım adım rehber için repo kökündeki ONLINE_KURULUM.md dosyasına bakın.)"
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.add_theme_font_size_override("font_size", 12)
+	hint.add_theme_color_override("font_color", Color(0.82, 0.78, 0.70))
+	vbox.add_child(hint)
+
+	_settings_url_edit = LineEdit.new()
+	_settings_url_edit.placeholder_text = "https://proje-id-default-rtdb.europe-west1.firebasedatabase.app"
+	_settings_url_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_URL
+	_style_line_edit(_settings_url_edit, 13, Vector2(500, 44))
+	vbox.add_child(_settings_url_edit)
+
+	_settings_status_label = Label.new()
+	_settings_status_label.text = ""
+	_settings_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_settings_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_status_label.add_theme_font_size_override("font_size", 13)
+	_settings_status_label.add_theme_color_override("font_color", Color(0.95, 0.80, 0.46))
+	_settings_status_label.visible = false
+	vbox.add_child(_settings_status_label)
+
+	var row1 := HBoxContainer.new()
+	row1.alignment = BoxContainer.ALIGNMENT_CENTER
+	row1.add_theme_constant_override("separation", 8)
+	vbox.add_child(row1)
+
+	var paste_btn := Button.new()
+	paste_btn.text = "YAPIŞTIR"
+	_style_button(paste_btn, Color(0.18, 0.16, 0.14, 0.92), Color(0.68, 0.60, 0.44, 0.68), 13, Vector2(120, 42))
+	paste_btn.pressed.connect(func() -> void:
+		_settings_url_edit.text = DisplayServer.clipboard_get().strip_edges()
+	)
+	row1.add_child(paste_btn)
+
+	var test_btn := Button.new()
+	test_btn.text = "TEST ET"
+	_style_button(test_btn, Color(0.18, 0.30, 0.44, 0.94), Color(0.50, 0.78, 0.98, 0.88), 13, Vector2(120, 42))
+	test_btn.pressed.connect(func() -> void:
+		_settings_status_label.text = "Bağlantı test ediliyor..."
+		_settings_status_label.add_theme_color_override("font_color", Color(0.95, 0.82, 0.48))
+		_settings_status_label.visible = true
+		online_url_test_requested.emit(_settings_url_edit.text.strip_edges())
+	)
+	row1.add_child(test_btn)
+
+	var save_btn := Button.new()
+	save_btn.text = "KAYDET"
+	_style_button(save_btn, Color(0.16, 0.38, 0.22, 0.96), Color(0.46, 0.90, 0.56, 0.92), 14, Vector2(140, 42))
+	save_btn.pressed.connect(func() -> void:
+		online_url_saved.emit(_settings_url_edit.text.strip_edges())
+	)
+	row1.add_child(save_btn)
+
+	var row2 := HBoxContainer.new()
+	row2.alignment = BoxContainer.ALIGNMENT_CENTER
+	row2.add_theme_constant_override("separation", 10)
+	vbox.add_child(row2)
+
+	var reset_btn := Button.new()
+	reset_btn.text = "ÖZEL URL SIFIRLA"
+	_style_button(reset_btn, Color(0.30, 0.14, 0.12, 0.90), Color(0.84, 0.42, 0.36, 0.65), 13, Vector2(160, 40))
+	reset_btn.pressed.connect(func() -> void:
+		_settings_url_edit.text = ""
+		online_url_reset.emit()
+	)
+	row2.add_child(reset_btn)
+
+	var close_btn := Button.new()
+	close_btn.text = "KAPAT"
+	_style_button(close_btn, Color(0.20, 0.17, 0.15, 0.92), Color(0.66, 0.58, 0.46, 0.70), 13, Vector2(130, 40))
+	close_btn.pressed.connect(func() -> void: _settings_modal.visible = false)
+	row2.add_child(close_btn)
 
 
 func _build_overlay() -> void:
@@ -409,6 +1035,7 @@ func _build_overlay() -> void:
 	_overlay_backdrop.name = "MatchOverlay"
 	_overlay_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_overlay_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	_overlay_backdrop.visible = false
 	add_child(_overlay_backdrop)
 
 	var card := PanelContainer.new()
@@ -442,11 +1069,15 @@ func _build_overlay() -> void:
 	_overlay_stats.visible = false
 	vbox.add_child(_overlay_stats)
 
+	_overlay_offline_controls = VBoxContainer.new()
+	_overlay_offline_controls.add_theme_constant_override("separation", 8)
+	vbox.add_child(_overlay_offline_controls)
+
 	# Row 1: Rule Mode
 	var mode_hbox := HBoxContainer.new()
 	mode_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	mode_hbox.add_theme_constant_override("separation", 10)
-	vbox.add_child(mode_hbox)
+	_overlay_offline_controls.add_child(mode_hbox)
 
 	_mode_classic_btn = Button.new()
 	_mode_classic_btn.text = "Her Turda Çevir (Varsayılan)"
@@ -468,7 +1099,7 @@ func _build_overlay() -> void:
 	var bullet_hbox := HBoxContainer.new()
 	bullet_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	bullet_hbox.add_theme_constant_override("separation", 8)
-	vbox.add_child(bullet_hbox)
+	_overlay_offline_controls.add_child(bullet_hbox)
 
 	var bullet_labels: Array[String] = ["1 Mermi (Klasik)", "2 Mermi (Hızlı)", "3 Mermi (Kaos)"]
 	_bullet_btns.clear()
@@ -487,7 +1118,7 @@ func _build_overlay() -> void:
 	var toggles_hbox := HBoxContainer.new()
 	toggles_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	toggles_hbox.add_theme_constant_override("separation", 10)
-	vbox.add_child(toggles_hbox)
+	_overlay_offline_controls.add_child(toggles_hbox)
 
 	_escalating_toggle_btn = Button.new()
 	_escalating_toggle_btn.pressed.connect(func() -> void:
@@ -505,21 +1136,87 @@ func _build_overlay() -> void:
 
 	_refresh_overlay_selectors()
 
+	_overlay_guest_wait_label = Label.new()
+	_overlay_guest_wait_label.text = "Host'un yeni maç başlatması bekleniyor..."
+	_overlay_guest_wait_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_overlay_guest_wait_label.add_theme_font_size_override("font_size", 14)
+	_overlay_guest_wait_label.add_theme_color_override("font_color", Color(0.95, 0.80, 0.46))
+	_overlay_guest_wait_label.visible = false
+	vbox.add_child(_overlay_guest_wait_label)
+
+	_overlay_btn_row = HBoxContainer.new()
+	_overlay_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_overlay_btn_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(_overlay_btn_row)
+
 	_overlay_start_btn = Button.new()
 	_overlay_start_btn.text = "MAÇI BAŞLAT"
-	_style_button(_overlay_start_btn, Color(0.58, 0.30, 0.08, 0.96), Color(0.98, 0.76, 0.36, 0.95), 19, Vector2(260, 52))
-	_overlay_start_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_overlay_start_btn.pressed.connect(func() -> void:
-		_overlay_backdrop.visible = false
-		_emote_popup.visible = false
-		start_match_requested.emit({
-			"rule_mode": _selected_mode,
-			"initial_bullets": _selected_bullets,
-			"escalating_table": _escalating_table,
-			"bar_cards_enabled": _bar_cards_enabled,
-		})
+	_style_button(_overlay_start_btn, Color(0.58, 0.30, 0.08, 0.96), Color(0.98, 0.76, 0.36, 0.95), 16, Vector2(210, 48))
+	_overlay_start_btn.pressed.connect(_on_overlay_primary_pressed)
+	_overlay_btn_row.add_child(_overlay_start_btn)
+
+	_overlay_secondary_btn = Button.new()
+	_overlay_secondary_btn.text = "LOBİYE DÖN"
+	_style_button(_overlay_secondary_btn, Color(0.16, 0.28, 0.42, 0.95), Color(0.48, 0.78, 0.98, 0.90), 14, Vector2(138, 48))
+	_overlay_secondary_btn.visible = false
+	_overlay_secondary_btn.pressed.connect(func() -> void: online_return_lobby_requested.emit())
+	_overlay_btn_row.add_child(_overlay_secondary_btn)
+
+	_overlay_menu_btn = Button.new()
+	_overlay_menu_btn.text = "ANA MENÜ"
+	_style_button(_overlay_menu_btn, Color(0.24, 0.12, 0.11, 0.92), Color(0.76, 0.46, 0.38, 0.75), 14, Vector2(134, 48))
+	_overlay_menu_btn.pressed.connect(func() -> void:
+		if _is_online_end:
+			leave_room_requested.emit()
+		else:
+			return_to_menu_requested.emit()
 	)
-	vbox.add_child(_overlay_start_btn)
+	_overlay_btn_row.add_child(_overlay_menu_btn)
+
+
+func _on_overlay_primary_pressed() -> void:
+	if _ui_mode == UIMode.MATCH_END and _is_online_end:
+		if _is_online_end_host:
+			online_rematch_requested.emit()
+		return
+	_start_offline_match_now()
+
+
+func _start_offline_match_now() -> void:
+	_is_online_match = false
+	_is_online_end = false
+	_is_spectating = false
+	_ui_mode = UIMode.IN_MATCH
+	_menu_backdrop.visible = false
+	_join_modal.visible = false
+	_settings_modal.visible = false
+	_overlay_backdrop.visible = false
+	_emote_popup.visible = false
+	_apply_chrome_for_mode()
+	start_match_requested.emit({
+		"rule_mode": _selected_mode,
+		"initial_bullets": _selected_bullets,
+		"escalating_table": _escalating_table,
+		"bar_cards_enabled": _bar_cards_enabled,
+	})
+
+
+func _refresh_appearance_swatches() -> void:
+	for i in range(_menu_appearance_btns.size()):
+		var preset: Dictionary = NoirCharacter.APPEARANCE_PRESETS[i]
+		var coat: Color = preset["coat"] as Color
+		var accent: Color = preset["accent"] as Color
+		var selected: bool = (i == _profile_appearance)
+		var bg: Color = coat.lightened(0.18 if selected else 0.04)
+		bg.a = 0.95
+		var bd: Color = Color(1.0, 0.84, 0.38, 1.0) if selected else accent.lightened(0.12)
+		var btn: Button = _menu_appearance_btns[i]
+		_style_button(btn, bg, bd, 12, Vector2(82, 36))
+		if selected:
+			var sb: StyleBoxFlat = _make_style(bg, bd, 10, 10, 6)
+			sb.set_border_width_all(3)
+			btn.add_theme_stylebox_override("normal", sb)
+			btn.add_theme_stylebox_override("hover", sb)
 
 
 func _refresh_overlay_selectors() -> void:
@@ -540,6 +1237,95 @@ func _refresh_overlay_selectors() -> void:
 
 	_cards_toggle_btn.text = "Bar Kartları: %s" % ("AÇIK" if _bar_cards_enabled else "KAPALI")
 	_style_button(_cards_toggle_btn, on_bg if _bar_cards_enabled else off_bg, on_bd if _bar_cards_enabled else off_bd, 13, Vector2(220, 40))
+
+
+func _refresh_lobby_controls() -> void:
+	var on_bg := Color(0.46, 0.25, 0.09, 0.95)
+	var on_bd := Color(0.96, 0.74, 0.34, 0.95)
+	var off_bg := Color(0.12, 0.10, 0.09, 0.85)
+	var off_bd := Color(0.45, 0.38, 0.32, 0.50)
+
+	_lobby_mode_btn.text = "Mod: Her Turda Çevir" if _selected_mode == 0 else "Mod: Artan Gerilim"
+	_style_button(_lobby_mode_btn, on_bg, on_bd, 12, Vector2(168, 34))
+
+	for i in range(_lobby_bullet_btns.size()):
+		var active: bool = (_selected_bullets == i + 1)
+		_style_button(_lobby_bullet_btns[i], on_bg if active else off_bg, on_bd if active else off_bd, 12, Vector2(72, 34))
+
+	_lobby_seats_btn.text = "Koltuk: %d" % _lobby_max_seats
+	_style_button(_lobby_seats_btn, Color(0.18, 0.24, 0.32, 0.92), Color(0.56, 0.78, 0.96, 0.78), 12, Vector2(88, 34))
+
+	_lobby_esc_btn.text = "Kızışan Masa: %s" % ("AÇIK" if _escalating_table else "KAPALI")
+	_style_button(_lobby_esc_btn, on_bg if _escalating_table else off_bg, on_bd if _escalating_table else off_bd, 12, Vector2(146, 34))
+
+	_lobby_cards_btn.text = "Kartlar: %s" % ("AÇIK" if _bar_cards_enabled else "KAPALI")
+	_style_button(_lobby_cards_btn, on_bg if _bar_cards_enabled else off_bg, on_bd if _bar_cards_enabled else off_bd, 12, Vector2(114, 34))
+
+	_lobby_fill_bots_btn.text = "Botla Doldur: %s" % ("AÇIK" if _lobby_fill_bots else "KAPALI")
+	_style_button(_lobby_fill_bots_btn, on_bg if _lobby_fill_bots else off_bg, on_bd if _lobby_fill_bots else off_bd, 12, Vector2(148, 34))
+
+
+func _collect_lobby_settings() -> Dictionary:
+	return {
+		"rule_mode": _selected_mode,
+		"initial_bullets": _selected_bullets,
+		"escalating_table": _escalating_table,
+		"bar_cards_enabled": _bar_cards_enabled,
+		"fill_bots": _lobby_fill_bots,
+		"max_seats": _lobby_max_seats,
+	}
+
+
+func _emit_lobby_settings() -> void:
+	if _lobby_is_host:
+		lobby_settings_changed.emit(_collect_lobby_settings())
+
+
+func _on_copy_code_pressed() -> void:
+	if _current_room_code.is_empty():
+		return
+	DisplayServer.clipboard_set(_current_room_code)
+	_copy_reset_gen += 1
+	var my_gen: int = _copy_reset_gen
+	_lobby_copy_btn.text = "KOPYALANDI ✓"
+	get_tree().create_timer(1.6).timeout.connect(func() -> void:
+		if my_gen == _copy_reset_gen and _lobby_copy_btn:
+			_lobby_copy_btn.text = "KODU KOPYALA"
+	)
+
+
+func _apply_chrome_for_mode() -> void:
+	var in_match: bool = (_ui_mode == UIMode.IN_MATCH)
+	var in_lobby: bool = (_ui_mode == UIMode.ONLINE_LOBBY)
+
+	_inmatch_left_panel.visible = in_match
+	_mute_btn.visible = in_match or in_lobby
+	_exit_match_btn.visible = in_match
+	_exit_match_btn.text = "ÇIK" if _is_online_match else "MENÜ"
+	_room_badge_panel.visible = in_match and _is_online_match and not _current_room_code.is_empty()
+	_room_badge_label.text = "ODA: %s" % _current_room_code
+
+	_turn_panel.visible = in_match and not _is_spectating
+	_spectator_panel.visible = in_match and _is_spectating
+	if not in_match:
+		_afk_panel.visible = false
+	_roster_panel.visible = in_match
+
+	_lobby_code_panel.visible = in_lobby
+	_lobby_roster_panel.visible = in_lobby
+	_lobby_bottom_panel.visible = in_lobby
+
+	if not in_match:
+		_cards_hbox.visible = false
+		_action_bar.visible = false
+		_spectator_restart_btn.visible = false
+	elif _is_spectating:
+		_cards_hbox.visible = false
+		_spectator_restart_btn.visible = not _is_online_match
+
+	_emote_btn.visible = in_match or in_lobby
+	if not (in_match or in_lobby):
+		_emote_popup.visible = false
 
 
 func _apply_safe_area_margins() -> void:
@@ -571,21 +1357,221 @@ func _apply_safe_area_margins() -> void:
 	_safe_margin.add_theme_constant_override("margin_bottom", pad_bottom)
 
 
+# ==============================================================================
+# PUBLIC API
+# ==============================================================================
+
+func set_profile_values(pname: String, app_id: int) -> void:
+	_profile_name = pname
+	_profile_appearance = clampi(app_id, 0, NoirCharacter.APPEARANCE_PRESETS.size() - 1)
+	if _menu_name_edit and _menu_name_edit.text != _profile_name:
+		_menu_name_edit.text = _profile_name
+	_refresh_appearance_swatches()
+
+
+func set_server_configured(configured: bool) -> void:
+	_server_configured = configured
+	if _menu_server_badge:
+		if _server_configured:
+			_menu_server_badge.text = "● Sunucu: Hazır"
+			_menu_server_badge.add_theme_color_override("font_color", Color(0.50, 0.92, 0.56))
+		else:
+			_menu_server_badge.text = "● Sunucu: Ayarlanmadı"
+			_menu_server_badge.add_theme_color_override("font_color", Color(0.98, 0.72, 0.34))
+
+
+func show_main_menu() -> void:
+	_ui_mode = UIMode.MAIN_MENU
+	_is_online_match = false
+	_is_online_end = false
+	_is_spectating = false
+	_current_room_code = ""
+	_menu_backdrop.visible = true
+	_menu_status_label.visible = false
+	_join_modal.visible = false
+	_settings_modal.visible = false
+	_overlay_backdrop.visible = false
+	_apply_chrome_for_mode()
+
+
 func show_start_overlay() -> void:
+	show_offline_setup_overlay()
+
+
+func show_offline_setup_overlay() -> void:
+	_ui_mode = UIMode.OFFLINE_SETUP
+	_is_online_end = false
+	_is_spectating = false
+	_menu_backdrop.visible = false
+	_join_modal.visible = false
+	_settings_modal.visible = false
 	_overlay_title.text = "LAST SHOT BAR"
 	_overlay_title.add_theme_color_override("font_color", Color(0.98, 0.80, 0.44))
 	_overlay_subtitle.text = "4 Kişilik 3D Rus Ruleti • 1 Oyuncu + 3 Bot"
 	_overlay_stats.visible = false
+	_overlay_offline_controls.visible = true
+	_overlay_guest_wait_label.visible = false
+	_overlay_start_btn.visible = true
 	_overlay_start_btn.text = "MAÇI BAŞLAT"
+	_overlay_secondary_btn.visible = false
+	_overlay_menu_btn.text = "ANA MENÜ"
 	_overlay_backdrop.visible = true
-	_action_bar.visible = false
-	_emote_popup.visible = false
-	_spectator_restart_btn.visible = false
-	_turn_panel.visible = true
-	_spectator_panel.visible = false
+	_apply_chrome_for_mode()
+
+
+func show_join_modal() -> void:
+	_join_status_label.visible = false
+	_join_modal.visible = true
+
+
+func show_online_settings_modal(message: String = "", current_custom_url: String = "") -> void:
+	if _settings_url_edit:
+		var prefill: String = current_custom_url if not current_custom_url.is_empty() else OnlineManager.get_custom_database_url()
+		_settings_url_edit.text = prefill
+	if not message.is_empty():
+		_settings_status_label.text = message
+		_settings_status_label.add_theme_color_override("font_color", Color(0.98, 0.76, 0.42))
+		_settings_status_label.visible = true
+	elif OnlineManager.get_custom_database_url().is_empty() and not OnlineManager.get_bundled_database_url().is_empty():
+		_settings_status_label.text = "Derleme içi (GitHub Secret) sunucu URL'si aktif."
+		_settings_status_label.add_theme_color_override("font_color", Color(0.52, 0.94, 0.58))
+		_settings_status_label.visible = true
+	else:
+		_settings_status_label.visible = false
+	_settings_modal.visible = true
+
+
+func show_online_settings_feedback(ok: bool, message: String) -> void:
+	if not _settings_status_label:
+		return
+	_settings_status_label.text = message
+	_settings_status_label.add_theme_color_override("font_color", Color(0.52, 0.94, 0.58) if ok else Color(1.0, 0.54, 0.44))
+	_settings_status_label.visible = true
+
+
+func show_network_error(message: String) -> void:
+	if _join_modal.visible:
+		_join_status_label.text = message
+		_join_status_label.add_theme_color_override("font_color", Color(1.0, 0.52, 0.42))
+		_join_status_label.visible = true
+	elif _menu_backdrop.visible:
+		_menu_status_label.text = message
+		_menu_status_label.add_theme_color_override("font_color", Color(1.0, 0.52, 0.42))
+		_menu_status_label.visible = true
+	else:
+		show_toast(message, "red", 2.6)
+
+
+func show_online_lobby(code: String, room_data: Dictionary, is_host: bool) -> void:
+	_ui_mode = UIMode.ONLINE_LOBBY
+	_is_online_match = true
+	_is_online_end = false
+	_is_spectating = false
+	_lobby_is_host = is_host
+	_current_room_code = code
+	_menu_backdrop.visible = false
+	_join_modal.visible = false
+	_settings_modal.visible = false
+	_overlay_backdrop.visible = false
+	_apply_chrome_for_mode()
+	update_online_lobby(room_data, is_host)
+
+
+func update_online_lobby(room_data: Dictionary, is_host: bool) -> void:
+	_lobby_is_host = is_host
+	_current_room_code = str(room_data.get("code", _current_room_code))
+	_lobby_code_label.text = "ODA KODU: %s" % _current_room_code
+
+	var settings_raw: Variant = room_data.get("settings", {})
+	var settings: Dictionary = settings_raw if settings_raw is Dictionary else {}
+	_selected_mode = int(settings.get("rule_mode", _selected_mode))
+	_selected_bullets = clampi(int(settings.get("initial_bullets", _selected_bullets)), 1, 3)
+	_escalating_table = bool(settings.get("escalating_table", _escalating_table))
+	_bar_cards_enabled = bool(settings.get("bar_cards_enabled", _bar_cards_enabled))
+	_lobby_fill_bots = bool(settings.get("fill_bots", _lobby_fill_bots))
+	_lobby_max_seats = clampi(int(settings.get("max_seats", _lobby_max_seats)), 2, 6)
+
+	var active_players: Array[Dictionary] = OnlineManager.get_active_players_sorted(room_data)
+	_lobby_seats_count_label.text = "%d / %d KOLTUK" % [active_players.size(), _lobby_max_seats]
+
+	_lobby_host_controls.visible = is_host
+	_lobby_guest_info_label.visible = not is_host
+	_lobby_start_btn.visible = is_host
+
+	if is_host:
+		_refresh_lobby_controls()
+		var can_start: bool = (active_players.size() >= 2) or (_lobby_fill_bots and active_players.size() >= 1)
+		_lobby_start_btn.disabled = not can_start
+	else:
+		var mode_txt: String = "Her Turda Çevir" if _selected_mode == 0 else "Artan Gerilim"
+		var esc_txt: String = "Açık" if _escalating_table else "Kapalı"
+		var crd_txt: String = "Açık" if _bar_cards_enabled else "Kapalı"
+		var bot_txt: String = "Açık" if _lobby_fill_bots else "Kapalı"
+		_lobby_guest_info_label.text = "%s • %d Mermi • Kızışan: %s • Kart: %s • Bot: %s\nOda kurucusunun oyunu başlatması bekleniyor..." % [
+			mode_txt, _selected_bullets, esc_txt, crd_txt, bot_txt
+		]
+
+	for child in _lobby_roster_vbox.get_children():
+		child.queue_free()
+
+	var hdr := Label.new()
+	hdr.text = "MASADAKİLER (%d/%d)" % [active_players.size(), _lobby_max_seats]
+	hdr.add_theme_font_size_override("font_size", 11)
+	hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.42))
+	_lobby_roster_vbox.add_child(hdr)
+
+	for p in active_players:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		_lobby_roster_vbox.add_child(row)
+
+		var app_id: int = clampi(int(p.get("appearance", 0)), 0, NoirCharacter.APPEARANCE_PRESETS.size() - 1)
+		var dot := ColorRect.new()
+		dot.color = (NoirCharacter.APPEARANCE_PRESETS[app_id]["coat"] as Color).lightened(0.28)
+		dot.custom_minimum_size = Vector2(12, 12)
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(dot)
+
+		var n_lbl := Label.new()
+		var tag: String = " [HOST]" if bool(p.get("is_host", false)) else ""
+		n_lbl.text = "%s%s" % [str(p.get("name", "Oyuncu")), tag]
+		n_lbl.add_theme_font_size_override("font_size", 13)
+		n_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.56) if bool(p.get("is_host", false)) else Color(0.90, 0.86, 0.78))
+		row.add_child(n_lbl)
+
+
+func show_in_match_hud(is_online: bool, code: String = "") -> void:
+	_ui_mode = UIMode.IN_MATCH
+	_is_online_match = is_online
+	_is_online_end = false
+	_is_spectating = false
+	if not code.is_empty():
+		_current_room_code = code
+	_menu_backdrop.visible = false
+	_join_modal.visible = false
+	_settings_modal.visible = false
+	_overlay_backdrop.visible = false
+	_apply_chrome_for_mode()
+
+
+func get_ui_mode() -> UIMode:
+	return _ui_mode
 
 
 func show_match_end_overlay(winner_name: String, player_won: bool, summary: Dictionary) -> void:
+	# UI Cleanup #2: Explicitly hide red Spectator strip, AFK pill, turn bar, cards, and action bar!
+	_ui_mode = UIMode.MATCH_END
+	_is_online_end = bool(summary.get("is_online", _is_online_match))
+	_is_online_end_host = bool(summary.get("is_host", false))
+
+	_spectator_panel.visible = false
+	_turn_panel.visible = false
+	_afk_panel.visible = false
+	_cards_hbox.visible = false
+	_action_bar.visible = false
+	_emote_popup.visible = false
+	_spectator_restart_btn.visible = false
+
 	_overlay_title.text = "KAZANDIN!" if player_won else "KAZANAN: %s" % winner_name.to_upper()
 	_overlay_title.add_theme_color_override("font_color", Color(0.55, 0.94, 0.56) if player_won else Color(0.98, 0.72, 0.36))
 	_overlay_subtitle.text = "Masada hayatta kalan son kişi sen oldun!" if player_won else "Masada hayatta kalan tek kişi %s oldu." % winner_name
@@ -595,16 +1581,51 @@ func show_match_end_overlay(winner_name: String, player_won: bool, summary: Dict
 		int(summary.get("player_dry_fires", 0)),
 	]
 	_overlay_stats.visible = true
-	_overlay_start_btn.text = "YENİDEN OYNA"
+
+	if _is_online_end:
+		_overlay_offline_controls.visible = false
+		if _is_online_end_host:
+			_overlay_guest_wait_label.visible = false
+			_overlay_start_btn.visible = true
+			_overlay_start_btn.text = "TEKRAR OYNA (AYNI ODA)"
+			_overlay_secondary_btn.visible = true
+			_overlay_secondary_btn.text = "LOBİYE DÖN"
+		else:
+			_overlay_guest_wait_label.visible = true
+			_overlay_start_btn.visible = false
+			_overlay_secondary_btn.visible = false
+		_overlay_menu_btn.text = "ODADAN ÇIK"
+	else:
+		_overlay_offline_controls.visible = true
+		_overlay_guest_wait_label.visible = false
+		_overlay_start_btn.visible = true
+		_overlay_start_btn.text = "YENİDEN OYNA"
+		_overlay_secondary_btn.visible = false
+		_overlay_menu_btn.text = "ANA MENÜ"
+
 	_overlay_backdrop.visible = true
-	_action_bar.visible = false
-	_emote_popup.visible = false
-	_spectator_restart_btn.visible = false
 
 
 func set_muted_state(muted: bool) -> void:
 	if _mute_btn:
 		_mute_btn.text = "SES: KAPALI" if muted else "SES: AÇIK"
+
+
+func update_afk_timer(active: bool, seconds_left: int, is_my_turn: bool) -> void:
+	if not _afk_panel or not _afk_label:
+		return
+	if not active or _ui_mode != UIMode.IN_MATCH:
+		_afk_panel.visible = false
+		return
+	_afk_panel.visible = true
+	var urgent: bool = (seconds_left <= 5)
+	_afk_label.text = ("⏱ SEN: %ds" % seconds_left) if is_my_turn else ("⏱ %ds" % seconds_left)
+	if urgent:
+		_afk_panel.add_theme_stylebox_override("panel", _make_style(Color(0.52, 0.08, 0.08, 0.94), Color(1.0, 0.36, 0.30, 0.96), 10, 12, 3))
+		_afk_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.88))
+	else:
+		_afk_panel.add_theme_stylebox_override("panel", _make_style(Color(0.24, 0.14, 0.05, 0.90), Color(0.95, 0.70, 0.28, 0.85), 10, 12, 3))
+		_afk_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.56))
 
 
 func update_match_snapshot(snapshot: Dictionary) -> void:
@@ -613,28 +1634,34 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 	var round_n: int = int(snapshot.get("round_number", 1))
 	var active_name: String = str(snapshot.get("active_name", "-"))
 	var active_id: int = int(snapshot.get("active_id", 0))
+	var local_id: int = int(snapshot.get("local_id", 0))
 	var dir_arrow: String = "↻" if int(snapshot.get("direction", 1)) > 0 else "↺"
 
 	_round_alive_label.text = "TUR %d • %d / %d HAYATTA %s" % [round_n, alive_c, total_p, dir_arrow]
 	_odds_label.text = "MERMİ: %s" % str(snapshot.get("odds_text", "1 / 6"))
 
-	if _is_spectating:
-		_turn_panel.visible = false
-		_spectator_panel.visible = true
-		_spectator_sub_label.text = "(Sıra: %s)" % active_name
-	else:
-		_turn_panel.visible = true
-		_spectator_panel.visible = false
-		_turn_banner_label.text = "SIRA SENDE" if active_id == 0 else "SIRA: %s" % active_name.to_upper()
+	# Only toggle active turn vs spectator strip while actually IN_MATCH (protects Match End UI Cleanup #2!)
+	if _ui_mode == UIMode.IN_MATCH:
+		if _is_spectating:
+			_turn_panel.visible = false
+			_spectator_panel.visible = true
+			_spectator_sub_label.text = "(Sıra: %s)" % active_name
+		else:
+			_turn_panel.visible = true
+			_spectator_panel.visible = false
+			_turn_banner_label.text = "SIRA SENDE" if active_id == local_id else "SIRA: %s" % active_name.to_upper()
 
-	# Clean 3-column non-overlapping roster rows (Name | Boş: N | Status)
+	# Clean 3-column non-overlapping roster rows (supports up to 6 players neatly)
 	for child in _roster_vbox.get_children():
 		child.queue_free()
 
 	var roster: Array = snapshot.get("roster", [])
+	var compact: bool = roster.size() > 4
+	_roster_vbox.add_theme_constant_override("separation", 2 if compact else 4)
+	var f_sz: int = 12 if compact else 13
 	for item in roster:
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
+		row.add_theme_constant_override("separation", 8)
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_roster_vbox.add_child(row)
 
@@ -644,20 +1671,20 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 
 		var name_lbl := Label.new()
 		name_lbl.text = str(item["name"])
-		name_lbl.custom_minimum_size = Vector2(64, 0)
-		name_lbl.add_theme_font_size_override("font_size", 14)
+		name_lbl.custom_minimum_size = Vector2(76 if compact else 64, 0)
+		name_lbl.add_theme_font_size_override("font_size", f_sz)
 
 		var dry_lbl := Label.new()
 		dry_lbl.text = "Boş: %d" % dry_c
-		dry_lbl.custom_minimum_size = Vector2(56, 0)
+		dry_lbl.custom_minimum_size = Vector2(52, 0)
 		dry_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		dry_lbl.add_theme_font_size_override("font_size", 13)
+		dry_lbl.add_theme_font_size_override("font_size", f_sz - 1)
 		dry_lbl.add_theme_color_override("font_color", Color(0.68, 0.72, 0.66) if is_alive else Color(0.45, 0.40, 0.40))
 
 		var status_lbl := Label.new()
-		status_lbl.custom_minimum_size = Vector2(60, 0)
+		status_lbl.custom_minimum_size = Vector2(54, 0)
 		status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		status_lbl.add_theme_font_size_override("font_size", 13)
+		status_lbl.add_theme_font_size_override("font_size", f_sz - 1)
 
 		if not is_alive:
 			name_lbl.add_theme_color_override("font_color", Color(0.52, 0.44, 0.44))
@@ -681,6 +1708,12 @@ func update_player_cards(cards: Array, can_use: bool) -> void:
 	for child in _cards_hbox.get_children():
 		child.queue_free()
 
+	# UI Cleanup #1: Never show unused card buttons in Spectator Mode or outside active match
+	if _is_spectating or _ui_mode != UIMode.IN_MATCH or cards.is_empty():
+		_cards_hbox.visible = false
+		return
+
+	_cards_hbox.visible = true
 	for i in range(cards.size()):
 		var ctype: int = int(cards[i])
 		var title: String = "VİSKİ\nPas Geç"
@@ -705,6 +1738,9 @@ func update_player_cards(cards: Array, can_use: bool) -> void:
 
 
 func set_player_controls(can_spin: bool, can_pull: bool, show_spin: bool) -> void:
+	if _ui_mode != UIMode.IN_MATCH or _is_spectating:
+		_action_bar.visible = false
+		return
 	_action_bar.visible = can_spin or can_pull
 	_spin_btn.visible = show_spin
 	_spin_btn.disabled = not can_spin
@@ -713,12 +1749,20 @@ func set_player_controls(can_spin: bool, can_pull: bool, show_spin: bool) -> voi
 
 func set_spectator_mode(is_spectating: bool) -> void:
 	_is_spectating = is_spectating
-	_turn_panel.visible = not is_spectating
-	_spectator_panel.visible = is_spectating
-	_spectator_restart_btn.visible = is_spectating
 	if is_spectating:
+		_cards_hbox.visible = false
+		for child in _cards_hbox.get_children():
+			child.queue_free()
 		_action_bar.visible = false
 		_emote_popup.visible = false
+		_afk_panel.visible = false
+	if _ui_mode == UIMode.IN_MATCH:
+		_turn_panel.visible = not is_spectating
+		_spectator_panel.visible = is_spectating
+		_spectator_restart_btn.visible = is_spectating and not _is_online_match
+	else:
+		_spectator_panel.visible = false
+		_spectator_restart_btn.visible = false
 
 
 func set_tension_vignette(active: bool) -> void:
@@ -774,10 +1818,10 @@ func clear_toast() -> void:
 		_toast_panel.visible = false
 
 
-func show_player_emote_2d(text: String, duration: float = 2.0) -> void:
+func show_player_emote_2d(text: String, duration: float = 2.0, speaker_name: String = "Sen") -> void:
 	if not _player_emote_bubble or not _player_emote_label:
 		return
-	_player_emote_label.text = "Sen: \"%s\"" % text
+	_player_emote_label.text = "%s: \"%s\"" % [speaker_name, text]
 	_player_emote_bubble.visible = true
 	_player_emote_bubble.modulate.a = 0.0
 	if _player_emote_tween and _player_emote_tween.is_valid():

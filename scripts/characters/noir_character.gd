@@ -14,12 +14,23 @@ enum ArmPose {
 	AIM_TEMPLE = 2,
 }
 
+const APPEARANCE_PRESETS: Array[Dictionary] = [
+	{"name": "Dedektif", "style": Style.FEDORA_DETECTIVE, "coat": Color(0.26, 0.16, 0.11), "accent": Color(0.72, 0.14, 0.14)},
+	{"name": "Maske", "style": Style.MASQUERADE_MASK, "coat": Color(0.32, 0.09, 0.14), "accent": Color(0.86, 0.66, 0.24)},
+	{"name": "Kasket", "style": Style.FLATCAP_GLASSES, "coat": Color(0.14, 0.20, 0.30), "accent": Color(0.78, 0.42, 0.14)},
+	{"name": "Melon", "style": Style.BOWLER_MONOCLE, "coat": Color(0.10, 0.24, 0.17), "accent": Color(0.84, 0.72, 0.32)},
+	{"name": "Gölge", "style": Style.FEDORA_DETECTIVE, "coat": Color(0.12, 0.12, 0.14), "accent": Color(0.56, 0.18, 0.46)},
+	{"name": "Baron", "style": Style.BOWLER_MONOCLE, "coat": Color(0.38, 0.30, 0.21), "accent": Color(0.20, 0.40, 0.68)},
+]
+
 @export var character_name: String = "Stranger"
 @export var style: Style = Style.FEDORA_DETECTIVE
 @export var coat_color: Color = Color(0.26, 0.16, 0.11)
 @export var accent_color: Color = Color(0.62, 0.14, 0.14)
 @export var phase_offset: float = 0.0
+@export var show_name_tag: bool = false
 
+var appearance_id: int = 0
 var is_eliminated: bool = false
 var is_active_turn: bool = false
 var current_arm_pose: ArmPose = ArmPose.REST
@@ -31,6 +42,7 @@ var _right_shoulder_pivot: Node3D
 var _right_elbow_pivot: Node3D
 var _gun_socket: Node3D
 var _speech_label: Label3D
+var _name_label: Label3D
 
 var _time: float = 0.0
 var _base_torso_y: float = 0.76
@@ -340,6 +352,22 @@ func _build_character() -> void:
 	_speech_label.render_priority = 2
 	speech_root.add_child(_speech_label)
 
+	_name_label = Label3D.new()
+	_name_label.name = "NameTag3D"
+	_name_label.position = Vector3(0.0, 1.62, -0.02)
+	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_name_label.font_size = 24
+	_name_label.pixel_size = 0.0017
+	_name_label.modulate = Color(1.0, 0.92, 0.74, 1.0)
+	_name_label.outline_modulate = Color(0.05, 0.04, 0.03, 0.95)
+	_name_label.outline_size = 8
+	_name_label.shaded = false
+	_name_label.no_depth_test = true
+	_name_label.render_priority = 1
+	_name_label.text = character_name
+	_name_label.visible = show_name_tag
+	add_child(_name_label)
+
 
 func _build_table_forearm_hand(node_name: String, pos: Vector3, rot_deg: Vector3, mat_glove: Material, mat_coat: Material, mat_shirt: Material) -> Node3D:
 	var pivot := Node3D.new()
@@ -477,9 +505,19 @@ func get_gun_socket_transform() -> Transform3D:
 	return _gun_socket.global_transform
 
 
+func set_display_name(new_name: String, show_tag: bool = true) -> void:
+	character_name = new_name
+	show_name_tag = show_tag
+	if _name_label:
+		_name_label.text = character_name
+		_name_label.visible = show_name_tag and not is_eliminated
+
+
 func play_eliminate_animation() -> void:
 	is_eliminated = true
 	is_active_turn = false
+	if _name_label:
+		_name_label.visible = false
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
@@ -513,6 +551,8 @@ func reset_pose() -> void:
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false
+	if _name_label:
+		_name_label.visible = show_name_tag
 	if _torso_pivot:
 		_torso_pivot.position.y = _base_torso_y
 		_torso_pivot.rotation_degrees = Vector3.ZERO

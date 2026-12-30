@@ -8,8 +8,8 @@ on:
 env:
   GODOT_VERSION: "4.8-stable"
   GODOT_TEMPLATE_DIR_VERSION: "4.8.stable"
-  ARTIFACT_NAME: "last-shot-bar-v0.3.1-arm64-apk"
-  APK_OUTPUT: "build/last-shot-bar-v0.3.1-arm64.apk"
+  ARTIFACT_NAME: "last-shot-bar-v0.4.0-arm64-apk"
+  APK_OUTPUT: "build/last-shot-bar-v0.4.0-arm64.apk"
 
 jobs:
   build-android-apk:
@@ -78,6 +78,31 @@ jobs:
           export/android/debug_keystore_pass = "android"
           export/android/java_sdk_path = "${JAVA_HOME}"
           EOF
+
+      - name: Configure Online Firebase URL (Optional Secret)
+        env:
+          FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          url = (os.environ.get("FIREBASE_DB_URL") or "").strip()
+          q = url.find("?")
+          if q >= 0:
+              url = url[:q]
+          h = url.find("#")
+          if h >= 0:
+              url = url[:h]
+          url = url.rstrip("/")
+          if url.endswith(".json"):
+              url = url[:-5].rstrip("/")
+          if url and not url.startswith("https://"):
+              url = ""
+          os.makedirs("config", exist_ok=True)
+          with open("config/online_config.json", "w", encoding="utf-8") as f:
+              json.dump({"firebase_db_url": url}, f, indent=2)
+              f.write("\n")
+          print("Firebase URL secret configured:", "yes" if url else "no (empty fallback)")
+          PY
 
       - name: Import Project Resources
         run: |

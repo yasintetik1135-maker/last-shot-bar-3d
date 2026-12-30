@@ -26,6 +26,7 @@ var _muzzle_point: Node3D
 var _muzzle_flash_light: OmniLight3D
 var _muzzle_flash_mesh: MeshInstance3D
 var _muzzle_smoke: GPUParticles3D
+var _muzzle_sparks: GPUParticles3D
 var _bullet_nodes: Array[Node3D] = []
 
 var _mat_gunmetal: StandardMaterial3D
@@ -470,10 +471,45 @@ func _build_muzzle_fx() -> void:
 	smoke_mat.vertex_color_use_as_albedo = true
 
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.065, 0.065)
+	quad.size = Vector2(0.085, 0.085)
 	quad.material = smoke_mat
 	_muzzle_smoke.draw_pass_1 = quad
 	_muzzle_point.add_child(_muzzle_smoke)
+
+	# Hot orange-gold muzzle spark burst
+	_muzzle_sparks = GPUParticles3D.new()
+	_muzzle_sparks.name = "MuzzleSparks"
+	_muzzle_sparks.amount = 22
+	_muzzle_sparks.lifetime = 0.32
+	_muzzle_sparks.one_shot = true
+	_muzzle_sparks.explosiveness = 0.96
+	_muzzle_sparks.emitting = false
+	_muzzle_sparks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var spark_proc := ParticleProcessMaterial.new()
+	spark_proc.direction = Vector3(0.0, 0.05, -1.0)
+	spark_proc.spread = 38.0
+	spark_proc.gravity = Vector3(0.0, -3.5, 0.0)
+	spark_proc.initial_velocity_min = 1.6
+	spark_proc.initial_velocity_max = 4.2
+	spark_proc.scale_min = 0.6
+	spark_proc.scale_max = 1.4
+	spark_proc.color = Color(1.0, 0.78, 0.28, 1.0)
+	_muzzle_sparks.process_material = spark_proc
+
+	var spark_mat := StandardMaterial3D.new()
+	spark_mat.albedo_color = Color(1.0, 0.85, 0.38)
+	spark_mat.emission_enabled = true
+	spark_mat.emission = Color(1.0, 0.68, 0.18)
+	spark_mat.emission_energy_multiplier = 6.0
+	spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+
+	var spark_quad := QuadMesh.new()
+	spark_quad.size = Vector2(0.016, 0.016)
+	spark_quad.material = spark_mat
+	_muzzle_sparks.draw_pass_1 = spark_quad
+	_muzzle_point.add_child(_muzzle_sparks)
 
 
 func _refresh_loaded_visuals() -> void:
@@ -481,14 +517,34 @@ func _refresh_loaded_visuals() -> void:
 		_bullet_nodes[i].visible = loaded_chambers.has(i)
 
 
-func reload_single_bullet() -> int:
-	var slot: int = randi() % CHAMBER_COUNT
-	loaded_chambers = [slot]
+func reload_bullets(count: int = 1) -> void:
+	var clamped: int = clampi(count, 1, CHAMBER_COUNT - 1)
+	var pool: Array[int] = [0, 1, 2, 3, 4, 5]
+	pool.shuffle()
+	loaded_chambers.clear()
+	for i in range(clamped):
+		loaded_chambers.append(pool[i])
 	current_chamber = 0
 	if _cylinder_pivot:
 		_cylinder_pivot.rotation.z = 0.0
 	_refresh_loaded_visuals()
-	return slot
+
+
+func add_extra_bullet() -> bool:
+	var empty_slots: Array[int] = []
+	for i in range(CHAMBER_COUNT):
+		if not loaded_chambers.has(i):
+			empty_slots.append(i)
+	if empty_slots.size() <= 1:
+		return false
+	empty_slots.shuffle()
+	loaded_chambers.append(empty_slots[0])
+	_refresh_loaded_visuals()
+	return true
+
+
+func get_loaded_count() -> int:
+	return loaded_chambers.size()
 
 
 func is_current_chamber_loaded() -> bool:
@@ -525,16 +581,23 @@ func play_live_shot() -> void:
 	play_dry_fire()
 	if _muzzle_flash_light and _muzzle_flash_mesh:
 		_muzzle_flash_mesh.visible = true
-		_muzzle_flash_light.light_energy = 18.0
+		_muzzle_flash_mesh.scale = Vector3.ONE * 1.85
+		_muzzle_flash_light.light_energy = 28.0
 		var flash_tw := create_tween()
-		flash_tw.tween_property(_muzzle_flash_light, "light_energy", 0.0, 0.14) \
+		flash_tw.set_parallel(true)
+		flash_tw.tween_property(_muzzle_flash_light, "light_energy", 0.0, 0.18) \
 			.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-		flash_tw.tween_callback(func() -> void:
+		flash_tw.tween_property(_muzzle_flash_mesh, "scale", Vector3.ONE * 0.2, 0.14) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		flash_tw.chain().tween_callback(func() -> void:
 			_muzzle_flash_mesh.visible = false
 		)
 	if _muzzle_smoke:
 		_muzzle_smoke.restart()
 		_muzzle_smoke.emitting = true
+	if _muzzle_sparks:
+		_muzzle_sparks.restart()
+		_muzzle_sparks.emitting = true
 
 
 func spin_cylinder(extra_full_turns: int = 3) -> void:

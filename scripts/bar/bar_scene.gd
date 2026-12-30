@@ -13,11 +13,16 @@ var revolver: Revolver3D
 var bot_characters: Array[NoirCharacter] = []
 
 var _lamp_pivot: Node3D
+var _spot_light: SpotLight3D
+var _world_env: WorldEnvironment
 var _neon_light: OmniLight3D
 var _neon_label: Label3D
 var _table_gun_rest: Node3D
 var _player_gun_hold: Node3D
 var _player_gun_aim: Node3D
+var _player_speech_label: Label3D
+var _tension_light_tween: Tween
+var _player_emote_tween: Tween
 var _time: float = 0.0
 
 var _mat_dark_wood: StandardMaterial3D
@@ -173,10 +178,10 @@ func _setup_environment() -> void:
 	env.fog_depth_begin = 3.2
 	env.fog_depth_end = 11.8
 
-	var world_env := WorldEnvironment.new()
-	world_env.name = "WorldEnvironment"
-	world_env.environment = env
-	add_child(world_env)
+	_world_env = WorldEnvironment.new()
+	_world_env.name = "WorldEnvironment"
+	_world_env.environment = env
+	add_child(_world_env)
 
 
 func _add_box(parent: Node3D, node_name: String, size: Vector3, pos: Vector3, rot_deg: Vector3, mat: Material, cast_shadow: bool = true) -> MeshInstance3D:
@@ -336,18 +341,18 @@ func _build_center_table_and_props() -> void:
 	_table_gun_rest.rotation_degrees = Vector3(0.0, -32.0, 86.0)
 	table_root.add_child(_table_gun_rest)
 
-	# Anchor: Player 1st-person holding revolver in front of seated camera (clear view of 6-chamber cylinder!)
+	# Anchor: Player 1st-person holding revolver in lower-right foreground (clearly lit, zero obstruction)
 	_player_gun_hold = Node3D.new()
 	_player_gun_hold.name = "PlayerGunHoldAnchor"
-	_player_gun_hold.position = Vector3(0.06, 1.24, 0.84)
-	_player_gun_hold.rotation_degrees = Vector3(16.0, 26.0, -14.0)
+	_player_gun_hold.position = Vector3(0.13, 1.21, 0.84)
+	_player_gun_hold.rotation_degrees = Vector3(10.0, 28.0, -8.0)
 	table_root.add_child(_player_gun_hold)
 
-	# Anchor: Player aiming revolver dramatically before pulling the trigger
+	# Anchor: Player aiming toward lower-right/side temple edge (never blocks screen center!)
 	_player_gun_aim = Node3D.new()
 	_player_gun_aim.name = "PlayerGunAimAnchor"
-	_player_gun_aim.position = Vector3(0.11, 1.29, 0.94)
-	_player_gun_aim.rotation_degrees = Vector3(14.0, 128.0, -6.0)
+	_player_gun_aim.position = Vector3(0.24, 1.23, 0.99)
+	_player_gun_aim.rotation_degrees = Vector3(10.0, 68.0, -14.0)
 	table_root.add_child(_player_gun_aim)
 
 	# Star of the game: 3D 6-chamber Revolver
@@ -356,7 +361,7 @@ func _build_center_table_and_props() -> void:
 	table_root.add_child(revolver)
 	revolver.global_transform = _table_gun_rest.global_transform
 
-	# Warm rim-glint light dedicated to revolver metal & brass (cheap, no shadows)
+	# Warm rim-glint light over center table
 	var rev_glint := OmniLight3D.new()
 	rev_glint.name = "RevolverGlintLight"
 	rev_glint.light_color = Color(1.0, 0.86, 0.65)
@@ -365,6 +370,31 @@ func _build_center_table_and_props() -> void:
 	rev_glint.shadow_enabled = false
 	rev_glint.position = Vector3(0.16, TABLE_TOP_Y + 0.42, 0.45)
 	table_root.add_child(rev_glint)
+
+	# Dedicated subtle player-side fill light so the FPS revolver gunmetal & brass shine clearly
+	var player_gun_fill := OmniLight3D.new()
+	player_gun_fill.name = "PlayerGunFillLight"
+	player_gun_fill.light_color = Color(1.0, 0.88, 0.72)
+	player_gun_fill.light_energy = 1.25
+	player_gun_fill.omni_range = 1.45
+	player_gun_fill.shadow_enabled = false
+	player_gun_fill.position = Vector3(-0.14, 1.46, 1.18)
+	table_root.add_child(player_gun_fill)
+
+	# 3D speech bubble for the local player's emotes (floats cleanly at lower-front table edge)
+	_player_speech_label = Label3D.new()
+	_player_speech_label.name = "PlayerSpeechBubble3D"
+	_player_speech_label.position = Vector3(0.0, 1.16, 0.52)
+	_player_speech_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_player_speech_label.font_size = 40
+	_player_speech_label.pixel_size = 0.0024
+	_player_speech_label.modulate = Color(1.0, 0.90, 0.64, 0.0)
+	_player_speech_label.outline_modulate = Color(0.06, 0.04, 0.03, 0.95)
+	_player_speech_label.outline_size = 14
+	_player_speech_label.shaded = false
+	_player_speech_label.no_depth_test = true
+	_player_speech_label.visible = false
+	table_root.add_child(_player_speech_label)
 
 	# Table Props
 	_build_ashtray(table_root, Vector3(-0.38, TABLE_TOP_Y + 0.005, 0.22))
@@ -515,16 +545,22 @@ func _build_six_stools_and_three_bots() -> void:
 			seat_node.add_child(char_inst)
 			bot_characters.append(char_inst)
 
-	# Subtle warm-cool rim/fill light behind the 3 bots so coats & hats never blend into the dark wall
-	var rim_fill := OmniLight3D.new()
-	rim_fill.name = "CharacterRimFillLight"
-	rim_fill.light_color = Color(0.95, 0.66, 0.44)
-	rim_fill.light_energy = 0.85
-	rim_fill.omni_range = 4.6
-	rim_fill.omni_attenuation = 1.4
-	rim_fill.shadow_enabled = false
-	rim_fill.position = Vector3(0.0, 1.95, -2.05)
-	seating_root.add_child(rim_fill)
+	# Balanced warm rim/fill lights around the seating ring so Vito, Elena, AND Marcus (left) read crisply
+	var rim_positions: Array[Vector3] = [
+		Vector3(0.0, 1.95, -2.15),
+		Vector3(-2.15, 1.85, -0.95),
+		Vector3(2.15, 1.85, -0.95),
+	]
+	for idx in range(rim_positions.size()):
+		var rim_fill := OmniLight3D.new()
+		rim_fill.name = "CharacterRimFillLight_%d" % idx
+		rim_fill.light_color = Color(0.96, 0.72, 0.50)
+		rim_fill.light_energy = 0.78 if idx == 0 else 0.92
+		rim_fill.omni_range = 4.4
+		rim_fill.omni_attenuation = 1.35
+		rim_fill.shadow_enabled = false
+		rim_fill.position = rim_positions[idx]
+		seating_root.add_child(rim_fill)
 
 
 func _build_wooden_stool(parent: Node3D) -> void:
@@ -590,20 +626,20 @@ func _build_swaying_ceiling_lamp() -> void:
 	bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_lamp_pivot.add_child(bulb)
 
-	var spot := SpotLight3D.new()
-	spot.name = "TableSpotLight"
-	spot.position = Vector3(0.0, -1.18, 0.0)
-	spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-	spot.light_color = Color(1.0, 0.80, 0.52)
-	spot.light_energy = 7.0
-	spot.spot_range = 6.4
-	spot.spot_attenuation = 1.2
-	spot.spot_angle = 48.0
-	spot.spot_angle_attenuation = 1.32
-	spot.shadow_enabled = true
-	spot.shadow_bias = 0.045
-	spot.shadow_blur = 1.5
-	_lamp_pivot.add_child(spot)
+	_spot_light = SpotLight3D.new()
+	_spot_light.name = "TableSpotLight"
+	_spot_light.position = Vector3(0.0, -1.18, 0.0)
+	_spot_light.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	_spot_light.light_color = Color(1.0, 0.80, 0.52)
+	_spot_light.light_energy = 7.0
+	_spot_light.spot_range = 6.4
+	_spot_light.spot_attenuation = 1.2
+	_spot_light.spot_angle = 48.0
+	_spot_light.spot_angle_attenuation = 1.32
+	_spot_light.shadow_enabled = true
+	_spot_light.shadow_bias = 0.045
+	_spot_light.shadow_blur = 1.5
+	_lamp_pivot.add_child(_spot_light)
 
 
 func _build_dust_particles() -> void:
@@ -657,6 +693,38 @@ func _build_dust_particles() -> void:
 	particles.draw_pass_1 = quad
 
 	add_child(particles)
+
+
+func set_tension_light(active: bool) -> void:
+	if _tension_light_tween and _tension_light_tween.is_valid():
+		_tension_light_tween.kill()
+	_tension_light_tween = create_tween()
+	_tension_light_tween.set_parallel(true)
+	if _spot_light:
+		_tension_light_tween.tween_property(_spot_light, "spot_angle", 32.0 if active else 48.0, 0.45)
+		_tension_light_tween.tween_property(_spot_light, "light_energy", 5.2 if active else 7.0, 0.45)
+	if _world_env and _world_env.environment:
+		_tension_light_tween.tween_property(_world_env.environment, "ambient_light_energy", 0.14 if active else 0.34, 0.45)
+
+
+func show_player_emote(text: String, duration: float = 2.0) -> void:
+	if not _player_speech_label:
+		return
+	_player_speech_label.text = "\"%s\"" % text
+	_player_speech_label.visible = true
+	_player_speech_label.modulate = Color(1.0, 0.90, 0.64, 0.0)
+	_player_speech_label.position.y = 1.12
+	if _player_emote_tween and _player_emote_tween.is_valid():
+		_player_emote_tween.kill()
+	_player_emote_tween = create_tween()
+	_player_emote_tween.set_parallel(true)
+	_player_emote_tween.tween_property(_player_speech_label, "modulate:a", 1.0, 0.16)
+	_player_emote_tween.tween_property(_player_speech_label, "position:y", 1.19, 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_player_emote_tween.chain().tween_interval(maxf(0.4, duration - 0.42))
+	_player_emote_tween.tween_property(_player_speech_label, "modulate:a", 0.0, 0.24)
+	_player_emote_tween.tween_callback(func() -> void:
+		_player_speech_label.visible = false
+	)
 
 
 func get_table_gun_transform() -> Transform3D:

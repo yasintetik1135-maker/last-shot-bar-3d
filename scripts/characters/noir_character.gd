@@ -53,11 +53,18 @@ var _target_locked: bool = false
 var _is_handcuffed: bool = false
 
 var _torso_pivot: Node3D
+var _neck_mesh: MeshInstance3D
 var _head_pivot: Node3D
-var _left_hand_pivot: Node3D
+var _left_shoulder_pivot: Node3D
+var _left_elbow_pivot: Node3D
+var _left_wrist_pivot: Node3D
+var _left_hand_root: Node3D
 var _right_shoulder_pivot: Node3D
 var _right_elbow_pivot: Node3D
-var _gun_socket: Node3D
+var _right_wrist_pivot: Node3D
+var _right_hand_root: Node3D
+var _weapon_socket: Node3D
+var _first_person_hidden: bool = false
 var _speech_label: Label3D
 var _name_label: Label3D
 var _target_marker_root: Node3D
@@ -76,6 +83,7 @@ var _emote_tween: Tween
 func _ready() -> void:
 	_time = phase_offset
 	_build_character()
+	_set_left_arm_rest()
 	set_arm_pose(ArmPose.REST, 0.0)
 
 
@@ -97,11 +105,30 @@ func _process(delta: float) -> void:
 		var pitch: float = -6.0 + cos(_time * 0.72) * 2.0
 		_head_pivot.rotation_degrees = Vector3(pitch, yaw, sin(_time * 0.4) * 1.4)
 
+	# Smoothly keep WeaponSocket oriented toward temple or target every frame
+	if _weapon_socket:
+		var blend: float = clampf(delta * 18.0, 0.0, 1.0)
+		if current_arm_pose == ArmPose.AIM_TEMPLE and _head_pivot:
+			var temple_world: Vector3 = _head_pivot.to_global(Vector3(0.08, 0.11, -0.01))
+			var sock_pos: Vector3 = _weapon_socket.global_position
+			if sock_pos.distance_squared_to(temple_world) > 0.001:
+				var desired_xf := Transform3D(Basis(), sock_pos).looking_at(temple_world, Vector3.UP)
+				var cur_q: Quaternion = _weapon_socket.global_transform.basis.get_rotation_quaternion()
+				var tgt_q: Quaternion = desired_xf.basis.get_rotation_quaternion()
+				_weapon_socket.global_transform = Transform3D(Basis(cur_q.slerp(tgt_q, blend)), sock_pos)
+		elif current_arm_pose == ArmPose.AIM_TARGET:
+			var sock_pos2: Vector3 = _weapon_socket.global_position
+			if sock_pos2.distance_squared_to(_aim_target_world) > 0.005:
+				var desired_xf2 := Transform3D(Basis(), sock_pos2).looking_at(_aim_target_world, Vector3.UP)
+				var cur_q2: Quaternion = _weapon_socket.global_transform.basis.get_rotation_quaternion()
+				var tgt_q2: Quaternion = desired_xf2.basis.get_rotation_quaternion()
+				_weapon_socket.global_transform = Transform3D(Basis(cur_q2.slerp(tgt_q2, blend)), sock_pos2)
+
 	# Pulsing bright green [HEDEF SEÇ] marker when selecting target
-	if _target_highlighted and _target_marker_root:
+	if _target_highlighted and not _first_person_hidden and _target_marker_root:
 		var pulse: float = 1.0 + sin(_time * 6.5) * 0.08
 		_target_marker_root.scale = Vector3.ONE * pulse
-		_target_marker_root.position.y = 1.64 + sin(_time * 4.5) * 0.022
+		_target_marker_root.position.y = 1.73 + sin(_time * 4.5) * 0.016
 
 
 func _make_mat(color: Color, roughness: float = 0.75, metallic: float = 0.05) -> StandardMaterial3D:
@@ -185,60 +212,19 @@ func _build_character() -> void:
 	_add_mesh(_torso_pivot, "LapelLeft", lapel_mesh, Vector3(-0.084, 0.315, -0.192), Vector3(6.0, 16.0, -10.0), mat_coat_trim)
 	_add_mesh(_torso_pivot, "LapelRight", lapel_mesh, Vector3(0.084, 0.315, -0.192), Vector3(6.0, -16.0, 10.0), mat_coat_trim)
 
-	# Left resting arm (static upper arm + table resting forearm/hand)
-	var upper_arm := CapsuleMesh.new()
-	upper_arm.radius = 0.055
-	upper_arm.height = 0.34
-	upper_arm.radial_segments = 12
-	_add_mesh(_torso_pivot, "UpperArmLeft", upper_arm, Vector3(-0.23, 0.24, -0.11), Vector3(38.0, 0.0, 8.0), mat_coat)
+	# Nested articulated LEFT & RIGHT ARMS (Torso -> ShoulderPivot -> UpperArm -> ElbowPivot -> Forearm -> WristPivot -> HandRoot -> WeaponSocket)
+	var left_arm: Dictionary = _build_articulated_arm(-1.0, mat_coat, mat_shirt, mat_glove)
+	_left_shoulder_pivot = left_arm["shoulder"] as Node3D
+	_left_elbow_pivot = left_arm["elbow"] as Node3D
+	_left_wrist_pivot = left_arm["wrist"] as Node3D
+	_left_hand_root = left_arm["hand"] as Node3D
 
-	var hands_root := Node3D.new()
-	hands_root.name = "LeftHandRoot"
-	add_child(hands_root)
-	_left_hand_pivot = _build_table_forearm_hand("LeftHandPivot", Vector3(-0.22, 0.84, -0.40), Vector3(0.0, -14.0, 0.0), mat_glove, mat_coat, mat_shirt)
-	hands_root.add_child(_left_hand_pivot)
-
-	# Articulated RIGHT ARM (Shoulder -> Elbow -> Hand -> GunSocket) so bot truly holds & aims the revolver!
-	_right_shoulder_pivot = Node3D.new()
-	_right_shoulder_pivot.name = "RightShoulderPivot"
-	_right_shoulder_pivot.position = Vector3(0.24, 0.38, -0.02)
-	_torso_pivot.add_child(_right_shoulder_pivot)
-
-	var right_upper := CapsuleMesh.new()
-	right_upper.radius = 0.054
-	right_upper.height = 0.31
-	right_upper.radial_segments = 12
-	_add_mesh(_right_shoulder_pivot, "RightUpperArm", right_upper, Vector3(0.0, -0.13, 0.0), Vector3.ZERO, mat_coat)
-
-	_right_elbow_pivot = Node3D.new()
-	_right_elbow_pivot.name = "RightElbowPivot"
-	_right_elbow_pivot.position = Vector3(0.0, -0.26, 0.0)
-	_right_shoulder_pivot.add_child(_right_elbow_pivot)
-
-	var right_forearm := CapsuleMesh.new()
-	right_forearm.radius = 0.044
-	right_forearm.height = 0.27
-	right_forearm.radial_segments = 12
-	_add_mesh(_right_elbow_pivot, "RightForearm", right_forearm, Vector3(0.0, -0.12, 0.0), Vector3.ZERO, mat_coat)
-
-	var right_cuff := CylinderMesh.new()
-	right_cuff.top_radius = 0.036
-	right_cuff.bottom_radius = 0.038
-	right_cuff.height = 0.026
-	right_cuff.radial_segments = 12
-	_add_mesh(_right_elbow_pivot, "RightShirtCuff", right_cuff, Vector3(0.0, -0.24, 0.0), Vector3.ZERO, mat_shirt)
-
-	var right_hand := SphereMesh.new()
-	right_hand.radius = 0.042
-	right_hand.height = 0.088
-	_add_mesh(_right_elbow_pivot, "RightGlovedHand", right_hand, Vector3(0.0, -0.285, 0.0), Vector3.ZERO, mat_glove)
-
-	# Gun socket anchored right inside the bot's gloved right hand!
-	_gun_socket = Node3D.new()
-	_gun_socket.name = "GunSocket"
-	_gun_socket.position = Vector3(0.0, -0.32, -0.02)
-	_gun_socket.rotation_degrees = Vector3(-76.0, 0.0, 0.0)
-	_right_elbow_pivot.add_child(_gun_socket)
+	var right_arm: Dictionary = _build_articulated_arm(1.0, mat_coat, mat_shirt, mat_glove)
+	_right_shoulder_pivot = right_arm["shoulder"] as Node3D
+	_right_elbow_pivot = right_arm["elbow"] as Node3D
+	_right_wrist_pivot = right_arm["wrist"] as Node3D
+	_right_hand_root = right_arm["hand"] as Node3D
+	_weapon_socket = right_arm["socket"] as Node3D
 
 	# Neck & Head
 	var neck_mesh := CylinderMesh.new()
@@ -246,7 +232,7 @@ func _build_character() -> void:
 	neck_mesh.bottom_radius = 0.066
 	neck_mesh.height = 0.11
 	neck_mesh.radial_segments = 12
-	_add_mesh(_torso_pivot, "Neck", neck_mesh, Vector3(0.0, 0.49, -0.01), Vector3.ZERO, mat_skin)
+	_neck_mesh = _add_mesh(_torso_pivot, "Neck", neck_mesh, Vector3(0.0, 0.49, -0.01), Vector3.ZERO, mat_skin)
 
 	_head_pivot = Node3D.new()
 	_head_pivot.name = "HeadPivot"
@@ -349,20 +335,20 @@ func _build_character() -> void:
 		bridge.size = Vector3(0.030, 0.005, 0.005)
 		_add_mesh(_head_pivot, "GlassesBridge", bridge, Vector3(0.0, 0.118, -0.112), Vector3.ZERO, mat_brass)
 
-	# Compact 3D Billboard Speech Bubble above character head (small & readable with dark pill backdrop)
+	# Compact 3D Billboard Speech Bubble above character head (above hats & clear of top HUD)
 	var speech_root := Node3D.new()
 	speech_root.name = "SpeechBubbleRoot"
-	speech_root.position = Vector3(0.0, 1.78, -0.02)
+	speech_root.position = Vector3(0.0, 1.82, -0.02)
 	speech_root.visible = false
 	add_child(speech_root)
 
 	var bg_quad := MeshInstance3D.new()
 	bg_quad.name = "BubbleBackdrop"
 	var qmesh := QuadMesh.new()
-	qmesh.size = Vector2(0.42, 0.11)
+	qmesh.size = Vector2(0.38, 0.095)
 	bg_quad.mesh = qmesh
 	var bg_mat := StandardMaterial3D.new()
-	bg_mat.albedo_color = Color(0.06, 0.05, 0.045, 0.82)
+	bg_mat.albedo_color = Color(0.06, 0.05, 0.045, 0.84)
 	bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
@@ -375,11 +361,11 @@ func _build_character() -> void:
 	_speech_label.name = "SpeechBubble3D"
 	_speech_label.position = Vector3(0.0, 0.0, 0.0)
 	_speech_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_speech_label.font_size = 28
-	_speech_label.pixel_size = 0.0019
+	_speech_label.font_size = 24
+	_speech_label.pixel_size = 0.00165
 	_speech_label.modulate = Color(1.0, 0.94, 0.80, 1.0)
 	_speech_label.outline_modulate = Color(0.05, 0.04, 0.03, 0.95)
-	_speech_label.outline_size = 8
+	_speech_label.outline_size = 7
 	_speech_label.shaded = false
 	_speech_label.no_depth_test = true
 	_speech_label.render_priority = 2
@@ -387,13 +373,13 @@ func _build_character() -> void:
 
 	_name_label = Label3D.new()
 	_name_label.name = "NameTag3D"
-	_name_label.position = Vector3(0.0, 1.54, -0.02)
+	_name_label.position = Vector3(0.0, 1.68, -0.02)
 	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_name_label.font_size = 20
-	_name_label.pixel_size = 0.00135
+	_name_label.font_size = 18
+	_name_label.pixel_size = 0.00125
 	_name_label.modulate = Color(1.0, 0.92, 0.74, 1.0)
 	_name_label.outline_modulate = Color(0.05, 0.04, 0.03, 0.96)
-	_name_label.outline_size = 7
+	_name_label.outline_size = 6
 	_name_label.shaded = false
 	_name_label.no_depth_test = false
 	_name_label.render_priority = 1
@@ -401,16 +387,16 @@ func _build_character() -> void:
 	_name_label.visible = show_name_tag
 	add_child(_name_label)
 
-	# Handcuffed status tag above name
+	# Handcuffed status tag above name & cleanly above tallest hat (1.63m)
 	_handcuff_label = Label3D.new()
 	_handcuff_label.name = "HandcuffTag3D"
-	_handcuff_label.position = Vector3(0.0, 1.62, -0.02)
+	_handcuff_label.position = Vector3(0.0, 1.745, -0.02)
 	_handcuff_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_handcuff_label.font_size = 19
-	_handcuff_label.pixel_size = 0.00135
+	_handcuff_label.font_size = 17
+	_handcuff_label.pixel_size = 0.00120
 	_handcuff_label.modulate = Color(0.72, 0.90, 1.0, 1.0)
 	_handcuff_label.outline_modulate = Color(0.05, 0.09, 0.14, 0.96)
-	_handcuff_label.outline_size = 7
+	_handcuff_label.outline_size = 6
 	_handcuff_label.shaded = false
 	_handcuff_label.no_depth_test = false
 	_handcuff_label.render_priority = 2
@@ -418,10 +404,10 @@ func _build_character() -> void:
 	_handcuff_label.visible = false
 	add_child(_handcuff_label)
 
-	# 3D Metal Handcuffs resting visibly on the character's hands on the bar table!
+	# 3D Metal Handcuffs resting visibly on the character's nested wrists in REST pose
 	_handcuff_mesh_root = Node3D.new()
 	_handcuff_mesh_root.name = "Handcuffs3D"
-	_handcuff_mesh_root.position = Vector3(0.0, 0.858, -0.37)
+	_handcuff_mesh_root.position = Vector3(0.0, 0.87, -0.34)
 	_handcuff_mesh_root.visible = false
 	add_child(_handcuff_mesh_root)
 
@@ -431,22 +417,22 @@ func _build_character() -> void:
 	cuff_torus.outer_radius = 0.048
 	cuff_torus.rings = 18
 	cuff_torus.ring_segments = 8
-	_add_mesh(_handcuff_mesh_root, "CuffRingLeft", cuff_torus, Vector3(-0.14, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
-	_add_mesh(_handcuff_mesh_root, "CuffRingRight", cuff_torus, Vector3(0.14, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
+	_add_mesh(_handcuff_mesh_root, "CuffRingLeft", cuff_torus, Vector3(-0.22, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
+	_add_mesh(_handcuff_mesh_root, "CuffRingRight", cuff_torus, Vector3(0.22, 0.0, 0.0), Vector3(12.0, 0.0, 0.0), mat_steel)
 	var link_mesh := TorusMesh.new()
 	link_mesh.inner_radius = 0.012
 	link_mesh.outer_radius = 0.018
 	link_mesh.rings = 12
 	link_mesh.ring_segments = 6
-	for li in range(5):
-		var lx: float = lerpf(-0.088, 0.088, float(li) / 4.0)
+	for li in range(7):
+		var lx: float = lerpf(-0.165, 0.165, float(li) / 6.0)
 		var lrot := Vector3(90.0, 0.0, 0.0) if (li % 2 == 0) else Vector3(0.0, 0.0, 0.0)
 		_add_mesh(_handcuff_mesh_root, "ChainLink_%d" % li, link_mesh, Vector3(lx, -0.008, -0.012), lrot, mat_steel)
 
 	# Bright green pulsing [HEDEF SEÇ] indicator for target shooting
 	_target_marker_root = Node3D.new()
 	_target_marker_root.name = "TargetSelectMarker"
-	_target_marker_root.position = Vector3(0.0, 1.64, -0.02)
+	_target_marker_root.position = Vector3(0.0, 1.73, -0.02)
 	_target_marker_root.visible = false
 	add_child(_target_marker_root)
 
@@ -465,7 +451,7 @@ func _build_character() -> void:
 	_target_halo_mat.emission_energy_multiplier = 3.2
 	_target_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	ring_mi.material_override = _target_halo_mat
-	ring_mi.position = Vector3(0.0, -0.18, 0.0)
+	ring_mi.position = Vector3(0.0, -0.08, 0.0)
 	ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_target_marker_root.add_child(ring_mi)
 
@@ -473,11 +459,11 @@ func _build_character() -> void:
 	_target_marker_label.name = "TargetLabel3D"
 	_target_marker_label.position = Vector3(0.0, 0.02, 0.0)
 	_target_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_target_marker_label.font_size = 24
-	_target_marker_label.pixel_size = 0.00155
+	_target_marker_label.font_size = 21
+	_target_marker_label.pixel_size = 0.00135
 	_target_marker_label.modulate = Color(0.38, 1.0, 0.56, 1.0)
 	_target_marker_label.outline_modulate = Color(0.02, 0.12, 0.05, 0.98)
-	_target_marker_label.outline_size = 8
+	_target_marker_label.outline_size = 7
 	_target_marker_label.shaded = false
 	_target_marker_label.no_depth_test = false
 	_target_marker_label.render_priority = 3
@@ -485,79 +471,141 @@ func _build_character() -> void:
 	_target_marker_root.add_child(_target_marker_label)
 
 
-func _build_table_forearm_hand(node_name: String, pos: Vector3, rot_deg: Vector3, mat_glove: Material, mat_coat: Material, mat_shirt: Material) -> Node3D:
-	var pivot := Node3D.new()
-	pivot.name = node_name
-	pivot.position = pos
-	pivot.rotation_degrees = rot_deg
+func _build_articulated_arm(side: float, mat_coat: Material, mat_shirt: Material, mat_glove: Material) -> Dictionary:
+	var prefix: String = "Right" if side > 0.0 else "Left"
 
-	var sleeve := CapsuleMesh.new()
-	sleeve.radius = 0.044
-	sleeve.height = 0.24
-	sleeve.radial_segments = 12
-	_add_mesh(pivot, "ForearmSleeve", sleeve, Vector3(0.0, 0.025, 0.13), Vector3(76.0, 0.0, 0.0), mat_coat)
+	var shoulder_pivot := Node3D.new()
+	shoulder_pivot.name = "%sShoulderPivot" % prefix
+	shoulder_pivot.position = Vector3(side * 0.22, 0.39, -0.015)
+	_torso_pivot.add_child(shoulder_pivot)
+
+	var shoulder_sphere := SphereMesh.new()
+	shoulder_sphere.radius = 0.064
+	shoulder_sphere.height = 0.128
+	shoulder_sphere.radial_segments = 14
+	shoulder_sphere.rings = 8
+	_add_mesh(shoulder_pivot, "%sShoulderSphere" % prefix, shoulder_sphere, Vector3.ZERO, Vector3.ZERO, mat_coat)
+
+	var upper_arm := CylinderMesh.new()
+	upper_arm.top_radius = 0.056
+	upper_arm.bottom_radius = 0.049
+	upper_arm.height = 0.27
+	upper_arm.radial_segments = 12
+	_add_mesh(shoulder_pivot, "%sUpperArmMesh" % prefix, upper_arm, Vector3(0.0, -0.13, 0.0), Vector3.ZERO, mat_coat)
+
+	var elbow_pivot := Node3D.new()
+	elbow_pivot.name = "%sElbowPivot" % prefix
+	elbow_pivot.position = Vector3(0.0, -0.26, 0.0)
+	shoulder_pivot.add_child(elbow_pivot)
+
+	var elbow_sphere := SphereMesh.new()
+	elbow_sphere.radius = 0.052
+	elbow_sphere.height = 0.104
+	elbow_sphere.radial_segments = 14
+	elbow_sphere.rings = 8
+	_add_mesh(elbow_pivot, "%sElbowSphere" % prefix, elbow_sphere, Vector3.ZERO, Vector3.ZERO, mat_coat)
+
+	var forearm := CylinderMesh.new()
+	forearm.top_radius = 0.047
+	forearm.bottom_radius = 0.039
+	forearm.height = 0.243
+	forearm.radial_segments = 12
+	_add_mesh(elbow_pivot, "%sForearmMesh" % prefix, forearm, Vector3(0.0, -0.1165, 0.0), Vector3.ZERO, mat_coat)
+
+	var wrist_pivot := Node3D.new()
+	wrist_pivot.name = "%sWristPivot" % prefix
+	wrist_pivot.position = Vector3(0.0, -0.24, 0.0)
+	elbow_pivot.add_child(wrist_pivot)
 
 	var shirt_cuff := CylinderMesh.new()
-	shirt_cuff.top_radius = 0.036
-	shirt_cuff.bottom_radius = 0.038
-	shirt_cuff.height = 0.026
+	shirt_cuff.top_radius = 0.0355
+	shirt_cuff.bottom_radius = 0.0345
+	shirt_cuff.height = 0.028
 	shirt_cuff.radial_segments = 12
-	_add_mesh(pivot, "ShirtCuff", shirt_cuff, Vector3(0.0, 0.004, 0.032), Vector3(90.0, 0.0, 0.0), mat_shirt)
+	_add_mesh(wrist_pivot, "%sShirtCuff" % prefix, shirt_cuff, Vector3(0.0, -0.008, 0.0), Vector3.ZERO, mat_shirt)
 
-	var palm := CapsuleMesh.new()
-	palm.radius = 0.026
-	palm.height = 0.088
-	palm.radial_segments = 10
-	var palm_mi := _add_mesh(pivot, "Palm", palm, Vector3(0.0, -0.002, -0.024), Vector3(90.0, 0.0, 0.0), mat_glove)
-	palm_mi.scale = Vector3(1.35, 1.0, 0.55)
+	var hand_root := Node3D.new()
+	hand_root.name = "%sHandRoot" % prefix
+	hand_root.position = Vector3(0.0, -0.048, 0.0)
+	hand_root.scale = Vector3.ONE
+	wrist_pivot.add_child(hand_root)
+
+	var palm := SphereMesh.new()
+	palm.radius = 0.038
+	palm.height = 0.080
+	palm.radial_segments = 12
+	palm.rings = 8
+	var palm_mi := _add_mesh(hand_root, "%sPalmMesh" % prefix, palm, Vector3(0.0, 0.004, 0.0), Vector3.ZERO, mat_glove)
+	palm_mi.scale = Vector3(1.05, 1.0, 0.78)
 
 	var fingers := CapsuleMesh.new()
-	fingers.radius = 0.021
-	fingers.height = 0.072
+	fingers.radius = 0.024
+	fingers.height = 0.068
 	fingers.radial_segments = 10
-	var fin_mi := _add_mesh(pivot, "Fingers", fingers, Vector3(0.0, -0.008, -0.080), Vector3(84.0, 0.0, 0.0), mat_glove)
-	fin_mi.scale = Vector3(1.25, 1.0, 0.45)
+	var fin_mi := _add_mesh(hand_root, "%sFingersMesh" % prefix, fingers, Vector3(0.0, -0.024, -0.012), Vector3.ZERO, mat_glove)
+	fin_mi.scale = Vector3(1.2, 1.0, 0.65)
 
-	return pivot
+	var thumb := CapsuleMesh.new()
+	thumb.radius = 0.013
+	thumb.height = 0.045
+	thumb.radial_segments = 8
+	_add_mesh(hand_root, "%sThumbMesh" % prefix, thumb, Vector3(-side * 0.030, -0.002, -0.020), Vector3(24.0, 0.0, side * 26.0), mat_glove)
+
+	var socket: Node3D = null
+	if side > 0.0:
+		socket = Node3D.new()
+		socket.name = "WeaponSocket"
+		socket.position = Vector3(0.0, -0.008, -0.010)
+		socket.rotation_degrees = Vector3(-76.0, 0.0, 0.0)
+		hand_root.add_child(socket)
+
+	return {
+		"shoulder": shoulder_pivot,
+		"elbow": elbow_pivot,
+		"wrist": wrist_pivot,
+		"hand": hand_root,
+		"socket": socket,
+	}
+
+
+func _set_left_arm_rest() -> void:
+	if _left_shoulder_pivot:
+		_left_shoulder_pivot.rotation_degrees = Vector3(24.0, 14.0, -6.0)
+	if _left_elbow_pivot:
+		_left_elbow_pivot.rotation_degrees = Vector3(56.0, -12.0, 18.0)
 
 
 func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 	current_arm_pose = pose
-	if not _right_shoulder_pivot or not _right_elbow_pivot or not _gun_socket:
+	if not _right_shoulder_pivot or not _right_elbow_pivot or not _weapon_socket:
 		return
 
 	var shoulder_rot := Vector3.ZERO
 	var elbow_rot := Vector3.ZERO
-	var socket_pos := Vector3(0.0, -0.31, -0.02)
 	var socket_rot := Vector3(-76.0, 0.0, 0.0)
 
 	match pose:
 		ArmPose.REST:
 			# Forearm angles forward so gloved hand rests cleanly on the round table edge
-			shoulder_rot = Vector3(34.0, -6.0, 10.0)
-			elbow_rot = Vector3(44.0, 10.0, -6.0)
-			socket_pos = Vector3(0.0, -0.31, -0.02)
+			shoulder_rot = Vector3(24.0, -14.0, 6.0)
+			elbow_rot = Vector3(56.0, 12.0, -18.0)
 			socket_rot = Vector3(-76.0, 0.0, 0.0)
 		ArmPose.HOLD_GUN:
-			# Upper arm lifts forward; forearm bends INWARD in front of chest so cylinder spin is clear
-			shoulder_rot = Vector3(46.0, 0.0, 12.0)
-			elbow_rot = Vector3(52.0, 0.0, -28.0)
-			socket_pos = Vector3(-0.02, -0.31, -0.02)
+			# Upper arm lifts forward; forearm bends inward over table for clear cylinder spin
+			shoulder_rot = Vector3(42.0, -8.0, 10.0)
+			elbow_rot = Vector3(64.0, 8.0, -32.0)
 			socket_rot = Vector3(-86.0, 26.0, 10.0)
 		ArmPose.AIM_TEMPLE:
-			# Mathematically verified kinematics:
-			# Elbow stays compact at (+0.44, 1.10, -0.18) (ZERO neighbor clipping);
-			# Forearm bends UP and INWARD so gloved hand sits at (+0.34, 1.32, -0.03);
-			# _align_socket_to_own_temple() aims revolver's -Z muzzle straight into bot's own right temple!
-			shoulder_rot = Vector3(75.0, 0.0, 50.0)
-			elbow_rot = Vector3(-40.0, 0.0, 160.0)
-			socket_pos = Vector3(0.0, -0.29, -0.01)
+			# Elbow at (+0.46, 1.08, -0.08), hand at (+0.48, 1.35, +0.03) — muzzle stops outside right temple
+			shoulder_rot = Vector3(24.0, 10.0, 72.0)
+			elbow_rot = Vector3(-14.0, 0.0, 108.0)
 			socket_rot = Vector3(0.0, 90.0, 0.0)
 		ArmPose.AIM_TARGET:
-			# Arm extends forward cleanly over the round table to aim at another seated player
-			shoulder_rot = Vector3(72.0, -8.0, 6.0)
+			# Dynamic azimuth toward target in character local space
+			var local_tgt: Vector3 = to_local(_aim_target_world)
+			var yaw_deg: float = clampf(rad_to_deg(atan2(-local_tgt.x, -local_tgt.z)), -55.0, 55.0)
+			shoulder_rot = Vector3(74.0, yaw_deg, 6.0)
 			elbow_rot = Vector3(14.0, 0.0, -6.0)
-			socket_pos = Vector3(0.0, -0.31, -0.02)
 			socket_rot = Vector3(-84.0, 0.0, 0.0)
 
 	if _arm_tween and _arm_tween.is_valid():
@@ -566,13 +614,12 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 	if duration <= 0.0:
 		_right_shoulder_pivot.rotation_degrees = shoulder_rot
 		_right_elbow_pivot.rotation_degrees = elbow_rot
-		_gun_socket.position = socket_pos
 		if pose == ArmPose.AIM_TEMPLE:
 			_align_socket_to_own_temple()
 		elif pose == ArmPose.AIM_TARGET:
 			_align_socket_to_world_target()
 		else:
-			_gun_socket.rotation_degrees = socket_rot
+			_weapon_socket.rotation_degrees = socket_rot
 		return
 
 	_arm_tween = create_tween()
@@ -581,10 +628,8 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	_arm_tween.tween_property(_right_elbow_pivot, "rotation_degrees", elbow_rot, duration) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	_arm_tween.tween_property(_gun_socket, "position", socket_pos, duration) \
-		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	if pose != ArmPose.AIM_TEMPLE and pose != ArmPose.AIM_TARGET:
-		_arm_tween.tween_property(_gun_socket, "rotation_degrees", socket_rot, duration) \
+		_arm_tween.tween_property(_weapon_socket, "rotation_degrees", socket_rot, duration) \
 			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 
 
@@ -593,29 +638,66 @@ func set_aim_target_world(target_world_pos: Vector3) -> void:
 
 
 func _align_socket_to_own_temple() -> void:
-	if not _gun_socket or not _head_pivot:
+	if not _weapon_socket or not _head_pivot:
 		return
-	var head_center_world: Vector3 = _head_pivot.to_global(Vector3(0.0, 0.11, -0.01))
-	var sock_pos: Vector3 = _gun_socket.global_position
+	var head_center_world: Vector3 = _head_pivot.to_global(Vector3(0.08, 0.11, -0.01))
+	var sock_pos: Vector3 = _weapon_socket.global_position
 	if sock_pos.distance_squared_to(head_center_world) > 0.001:
-		_gun_socket.look_at(head_center_world, Vector3.UP)
+		_weapon_socket.look_at(head_center_world, Vector3.UP)
 
 
 func _align_socket_to_world_target() -> void:
-	if not _gun_socket:
+	if not _weapon_socket:
 		return
-	var sock_pos: Vector3 = _gun_socket.global_position
+	var sock_pos: Vector3 = _weapon_socket.global_position
 	if sock_pos.distance_squared_to(_aim_target_world) > 0.005:
-		_gun_socket.look_at(_aim_target_world, Vector3.UP)
+		_weapon_socket.look_at(_aim_target_world, Vector3.UP)
+
+
+func set_first_person_head_hidden(hidden: bool) -> void:
+	_first_person_hidden = hidden
+	if _head_pivot:
+		_head_pivot.visible = not hidden
+	if _neck_mesh:
+		_neck_mesh.visible = not hidden
+	if hidden:
+		if _name_label:
+			_name_label.visible = false
+		if _handcuff_label:
+			_handcuff_label.visible = false
+		if _target_marker_root:
+			_target_marker_root.visible = false
+		var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
+		if speech_root:
+			speech_root.visible = false
+	else:
+		if _name_label:
+			_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted
+		if _handcuff_label:
+			_handcuff_label.visible = _is_handcuffed and not is_eliminated
+		if _target_marker_root:
+			_target_marker_root.visible = _target_highlighted and not is_eliminated
+
+
+func get_first_person_eye_position() -> Vector3:
+	return to_global(Vector3(0.0, 1.43, -0.06))
+
+
+func get_first_person_look_target() -> Vector3:
+	return to_global(Vector3(0.0, 1.15, -1.47))
+
+
+func get_weapon_socket() -> Node3D:
+	return _weapon_socket
 
 
 func show_emote(text: String, duration: float = 2.0) -> void:
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
-	if not speech_root or not _speech_label or is_eliminated:
+	if not speech_root or not _speech_label or is_eliminated or _first_person_hidden:
 		return
 	_speech_label.text = text
 	speech_root.visible = true
-	speech_root.position.y = 1.73
+	speech_root.position.y = 1.80
 	speech_root.scale = Vector3.ONE * 0.82
 
 	if _emote_tween and _emote_tween.is_valid():
@@ -623,7 +705,7 @@ func show_emote(text: String, duration: float = 2.0) -> void:
 	_emote_tween = create_tween()
 	_emote_tween.set_parallel(true)
 	_emote_tween.tween_property(speech_root, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_emote_tween.tween_property(speech_root, "position:y", 1.80, 0.20).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_emote_tween.tween_property(speech_root, "position:y", 1.85, 0.20).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	_emote_tween.chain().tween_interval(maxf(0.5, duration - 0.35))
 	_emote_tween.tween_property(speech_root, "scale", Vector3.ONE * 0.01, 0.16)
 	_emote_tween.tween_callback(func() -> void:
@@ -636,11 +718,13 @@ func get_head_focus_position() -> Vector3:
 
 
 func get_gun_socket_transform() -> Transform3D:
+	if not _weapon_socket:
+		return global_transform
 	if current_arm_pose == ArmPose.AIM_TEMPLE:
 		_align_socket_to_own_temple()
 	elif current_arm_pose == ArmPose.AIM_TARGET:
 		_align_socket_to_world_target()
-	return _gun_socket.global_transform
+	return _weapon_socket.global_transform
 
 
 func set_display_name(new_name: String, show_tag: bool = true) -> void:
@@ -648,7 +732,7 @@ func set_display_name(new_name: String, show_tag: bool = true) -> void:
 	show_name_tag = show_tag
 	if _name_label:
 		_name_label.text = character_name
-		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted
+		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted and not _first_person_hidden
 	if _target_marker_label:
 		_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
 
@@ -657,7 +741,7 @@ func set_target_highlight(active: bool, is_locked: bool = false) -> void:
 	_target_highlighted = active and not is_eliminated
 	_target_locked = is_locked and _target_highlighted
 	if _target_marker_root:
-		_target_marker_root.visible = _target_highlighted
+		_target_marker_root.visible = _target_highlighted and not _first_person_hidden
 	if _target_marker_label:
 		if _target_locked:
 			_target_marker_label.text = "[ATEŞE HAZIR]\n%s" % character_name
@@ -672,13 +756,13 @@ func set_target_highlight(active: bool, is_locked: bool = false) -> void:
 		_target_halo_mat.albedo_color = col
 		_target_halo_mat.emission = col
 	if _name_label:
-		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted
+		_name_label.visible = show_name_tag and not is_eliminated and not _target_highlighted and not _first_person_hidden
 
 
 func set_handcuffed_visual(active: bool) -> void:
 	_is_handcuffed = active and not is_eliminated
 	if _handcuff_label:
-		_handcuff_label.visible = _is_handcuffed
+		_handcuff_label.visible = _is_handcuffed and not _first_person_hidden
 	if _handcuff_mesh_root:
 		_handcuff_mesh_root.visible = _is_handcuffed
 
@@ -708,16 +792,24 @@ func play_eliminate_animation() -> void:
 	_elim_tween = create_tween()
 	_elim_tween.set_parallel(true)
 	if _torso_pivot:
-		_elim_tween.tween_property(_torso_pivot, "rotation_degrees", Vector3(-34.0, 14.0, 18.0), 0.52) \
+		_elim_tween.tween_property(_torso_pivot, "rotation_degrees", Vector3(-70.0, 6.0, 4.0), 0.50) \
 			.set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-		_elim_tween.tween_property(_torso_pivot, "position:y", _base_torso_y - 0.06, 0.42) \
+		_elim_tween.tween_property(_torso_pivot, "position", Vector3(0.0, 0.75, -0.02), 0.42) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	if _head_pivot:
-		_elim_tween.tween_property(_head_pivot, "rotation_degrees", Vector3(-28.0, 22.0, 24.0), 0.42) \
+		# Cheek rests cleanly on table top (y >= 0.86, fedora brim >= 0.848 vs TABLE_TOP_Y = 0.82)
+		_elim_tween.tween_property(_head_pivot, "rotation_degrees", Vector3(22.0, 68.0, 8.0), 0.42) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	if _right_shoulder_pivot and _right_elbow_pivot:
-		_elim_tween.tween_property(_right_shoulder_pivot, "rotation_degrees", Vector3(-12.0, -8.0, 16.0), 0.35)
-		_elim_tween.tween_property(_right_elbow_pivot, "rotation_degrees", Vector3(14.0, 0.0, 0.0), 0.35)
+		_elim_tween.tween_property(_right_shoulder_pivot, "rotation_degrees", Vector3(152.0, -24.0, 34.0), 0.40) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_elim_tween.tween_property(_right_elbow_pivot, "rotation_degrees", Vector3(18.0, 0.0, -56.0), 0.40) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if _left_shoulder_pivot and _left_elbow_pivot:
+		_elim_tween.tween_property(_left_shoulder_pivot, "rotation_degrees", Vector3(152.0, 24.0, -34.0), 0.40) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_elim_tween.tween_property(_left_elbow_pivot, "rotation_degrees", Vector3(18.0, 0.0, 56.0), 0.40) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 
 func reset_pose() -> void:
@@ -726,6 +818,7 @@ func reset_pose() -> void:
 	_target_highlighted = false
 	_target_locked = false
 	_is_handcuffed = false
+	_first_person_hidden = false
 	if _elim_tween and _elim_tween.is_valid():
 		_elim_tween.kill()
 	if _arm_tween and _arm_tween.is_valid():
@@ -741,9 +834,13 @@ func reset_pose() -> void:
 		_handcuff_mesh_root.visible = false
 	if _name_label:
 		_name_label.visible = show_name_tag
+	if _neck_mesh:
+		_neck_mesh.visible = true
 	if _torso_pivot:
-		_torso_pivot.position.y = _base_torso_y
+		_torso_pivot.position = Vector3(0.0, _base_torso_y, 0.0)
 		_torso_pivot.rotation_degrees = Vector3.ZERO
 	if _head_pivot:
+		_head_pivot.visible = true
 		_head_pivot.rotation_degrees = Vector3(-6.0, 0.0, 0.0)
+	_set_left_arm_rest()
 	set_arm_pose(ArmPose.REST, 0.0)

@@ -389,7 +389,7 @@ func _handle_sse_event(ev_type: String, raw_data: String) -> void:
 			if ev_type == "put":
 				updated_room = (val as Dictionary).duplicate(true)
 			else:
-				_deep_merge_dict(updated_room, val as Dictionary)
+				_apply_firebase_patch(updated_room, val as Dictionary)
 	else:
 		var segments: PackedStringArray = rel_path.strip_edges().trim_prefix("/").split("/", false)
 		if segments.size() > 0:
@@ -398,13 +398,16 @@ func _handle_sse_event(ev_type: String, raw_data: String) -> void:
 	_apply_incoming_room_snapshot(updated_room)
 
 
-func _deep_merge_dict(dst: Dictionary, src: Dictionary) -> void:
-	for k in src.keys():
-		var v: Variant = src[k]
-		if v == null:
+func _apply_firebase_patch(dst: Dictionary, src: Dictionary) -> void:
+	for raw_k in src.keys():
+		var k: String = str(raw_k)
+		var v: Variant = src[raw_k]
+		if k.contains("/"):
+			var segs: PackedStringArray = k.strip_edges().trim_prefix("/").split("/", false)
+			if segs.size() > 0:
+				_apply_nested_path(dst, segs, v, false)
+		elif v == null:
 			dst.erase(k)
-		elif v is Dictionary and dst.has(k) and dst[k] is Dictionary:
-			_deep_merge_dict(dst[k] as Dictionary, v as Dictionary)
 		elif v is Dictionary:
 			dst[k] = (v as Dictionary).duplicate(true)
 		else:
@@ -424,7 +427,7 @@ func _apply_nested_path(root: Dictionary, segments: PackedStringArray, val: Vari
 	if val == null:
 		cursor.erase(leaf)
 	elif is_patch and val is Dictionary and cursor.has(leaf) and cursor[leaf] is Dictionary:
-		_deep_merge_dict(cursor[leaf] as Dictionary, val as Dictionary)
+		_apply_firebase_patch(cursor[leaf] as Dictionary, val as Dictionary)
 	elif val is Dictionary:
 		cursor[leaf] = (val as Dictionary).duplicate(true)
 	else:

@@ -7,7 +7,11 @@ signal pull_trigger_pressed
 signal shoot_self_pressed
 signal shoot_other_pressed
 signal target_selected(target_id: String)
+signal target_fire_confirmed(target_id: String)
 signal target_select_cancelled
+signal spectator_prev_pressed
+signal spectator_next_pressed
+signal spectator_auto_follow_toggled
 signal card_used(slot_index: int)
 signal emote_selected(text: String)
 signal mute_toggled
@@ -48,6 +52,10 @@ var _vignette_rect: TextureRect
 var _hit_flash_rect: ColorRect
 var _death_vignette_rect: TextureRect
 var _death_dim_rect: ColorRect
+var _eyelid_top: TextureRect
+var _eyelid_bottom: TextureRect
+var _eyelid_blackout: ColorRect
+var _eyelid_tween: Tween
 var _death_stamp_panel: PanelContainer
 var _death_stamp_title: Label
 var _death_stamp_sub: Label
@@ -79,6 +87,11 @@ var _afk_panel: PanelContainer
 var _afk_label: Label
 var _spectator_panel: PanelContainer
 var _spectator_sub_label: Label
+var _spectator_nav_panel: PanelContainer
+var _spec_prev_btn: Button
+var _spec_target_label: Label
+var _spec_next_btn: Button
+var _spec_auto_btn: Button
 
 # Lobby top elements inside _top_bar
 var _lobby_code_panel: PanelContainer
@@ -337,6 +350,64 @@ func _build_screen_fx() -> void:
 	_death_dim_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_death_dim_rect)
 
+	# Eyelid shutter strips (top & bottom feathered black bands + center blackout)
+	var lid_top_tex := GradientTexture2D.new()
+	lid_top_tex.width = 16
+	lid_top_tex.height = 128
+	lid_top_tex.fill = GradientTexture2D.FILL_LINEAR
+	lid_top_tex.fill_from = Vector2(0.5, 0.0)
+	lid_top_tex.fill_to = Vector2(0.5, 1.0)
+	var lid_top_grad := Gradient.new()
+	lid_top_grad.offsets = PackedFloat32Array([0.0, 0.82, 1.0])
+	lid_top_grad.colors = PackedColorArray([
+		Color(0.01, 0.008, 0.008, 1.0),
+		Color(0.01, 0.008, 0.008, 0.99),
+		Color(0.01, 0.008, 0.008, 0.0),
+	])
+	lid_top_tex.gradient = lid_top_grad
+
+	_eyelid_top = TextureRect.new()
+	_eyelid_top.name = "EyelidTop"
+	_eyelid_top.texture = lid_top_tex
+	_eyelid_top.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_eyelid_top.stretch_mode = TextureRect.STRETCH_SCALE
+	_eyelid_top.anchor_left = 0.0
+	_eyelid_top.anchor_right = 1.0
+	_eyelid_top.anchor_top = 0.0
+	_eyelid_top.anchor_bottom = 0.0
+	_eyelid_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_eyelid_top.visible = false
+	add_child(_eyelid_top)
+
+	var lid_bot_tex := GradientTexture2D.new()
+	lid_bot_tex.width = 16
+	lid_bot_tex.height = 128
+	lid_bot_tex.fill = GradientTexture2D.FILL_LINEAR
+	lid_bot_tex.fill_from = Vector2(0.5, 1.0)
+	lid_bot_tex.fill_to = Vector2(0.5, 0.0)
+	lid_bot_tex.gradient = lid_top_grad
+
+	_eyelid_bottom = TextureRect.new()
+	_eyelid_bottom.name = "EyelidBottom"
+	_eyelid_bottom.texture = lid_bot_tex
+	_eyelid_bottom.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_eyelid_bottom.stretch_mode = TextureRect.STRETCH_SCALE
+	_eyelid_bottom.anchor_left = 0.0
+	_eyelid_bottom.anchor_right = 1.0
+	_eyelid_bottom.anchor_top = 1.0
+	_eyelid_bottom.anchor_bottom = 1.0
+	_eyelid_bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_eyelid_bottom.visible = false
+	add_child(_eyelid_bottom)
+
+	_eyelid_blackout = ColorRect.new()
+	_eyelid_blackout.name = "EyelidBlackout"
+	_eyelid_blackout.color = Color(0.01, 0.008, 0.008, 0.0)
+	_eyelid_blackout.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_eyelid_blackout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_eyelid_blackout.visible = false
+	add_child(_eyelid_blackout)
+
 	var stamp_center := CenterContainer.new()
 	stamp_center.name = "DeathStampCenter"
 	stamp_center.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -482,7 +553,7 @@ func _build_ui() -> void:
 	left_col.add_child(left_hbox)
 
 	_inmatch_left_panel = PanelContainer.new()
-	_inmatch_left_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.05, 0.045, 0.84), Color(0.84, 0.62, 0.30, 0.62), 10, 10, 5))
+	_inmatch_left_panel.add_theme_stylebox_override("panel", _make_style(Color(0.025, 0.020, 0.020, 0.94), Color(0.86, 0.64, 0.30, 0.72), 10, 10, 5))
 	_inmatch_left_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_hbox.add_child(_inmatch_left_panel)
 
@@ -537,7 +608,7 @@ func _build_ui() -> void:
 
 	# Live Online Ping & Sync Status Pill (Top-Left, right below FPS/buttons)
 	_ping_panel = PanelContainer.new()
-	_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.18, 0.10, 0.88), Color(0.36, 0.92, 0.52, 0.82), 9, 10, 4))
+	_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.03, 0.12, 0.06, 0.95), Color(0.36, 0.92, 0.52, 0.86), 9, 10, 4))
 	_ping_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_ping_panel.visible = false
 	_ping_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -788,6 +859,43 @@ func _build_ui() -> void:
 	_style_button(_shoot_other_btn, Color(0.11, 0.36, 0.22, 0.95), Color(0.36, 0.96, 0.56, 0.94), 15, Vector2(184, 54), true)
 	_shoot_other_btn.pressed.connect(func() -> void: shoot_other_pressed.emit())
 	_action_bar.add_child(_shoot_other_btn)
+
+	# Bottom-Center: Compact 1st-Person Spectator Switcher Bar
+	_spectator_nav_panel = PanelContainer.new()
+	_spectator_nav_panel.add_theme_stylebox_override("panel", _make_style(Color(0.035, 0.030, 0.028, 0.92), Color(0.88, 0.64, 0.30, 0.80), 12, 12, 7, 1, true))
+	_spectator_nav_panel.visible = false
+	_center_bottom_vbox.add_child(_spectator_nav_panel)
+
+	var spec_nav_hbox := HBoxContainer.new()
+	spec_nav_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	spec_nav_hbox.add_theme_constant_override("separation", 8)
+	_spectator_nav_panel.add_child(spec_nav_hbox)
+
+	_spec_prev_btn = Button.new()
+	_spec_prev_btn.text = "◀ ÖNCEKİ"
+	_style_button(_spec_prev_btn, Color(0.14, 0.12, 0.11, 0.94), Color(0.76, 0.58, 0.32, 0.72), 12, Vector2(96, 36))
+	_spec_prev_btn.pressed.connect(func() -> void: spectator_prev_pressed.emit())
+	spec_nav_hbox.add_child(_spec_prev_btn)
+
+	_spec_target_label = Label.new()
+	_spec_target_label.text = "İZLENEN: ---"
+	_spec_target_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_spec_target_label.custom_minimum_size = Vector2(150, 0)
+	_spec_target_label.add_theme_font_size_override("font_size", 13)
+	_spec_target_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.64))
+	spec_nav_hbox.add_child(_spec_target_label)
+
+	_spec_next_btn = Button.new()
+	_spec_next_btn.text = "SONRAKİ ▶"
+	_style_button(_spec_next_btn, Color(0.14, 0.12, 0.11, 0.94), Color(0.76, 0.58, 0.32, 0.72), 12, Vector2(102, 36))
+	_spec_next_btn.pressed.connect(func() -> void: spectator_next_pressed.emit())
+	spec_nav_hbox.add_child(_spec_next_btn)
+
+	_spec_auto_btn = Button.new()
+	_spec_auto_btn.text = "OTO TAKİP: AÇIK"
+	_style_button(_spec_auto_btn, Color(0.10, 0.34, 0.20, 0.95), Color(0.42, 0.94, 0.56, 0.88), 11, Vector2(126, 36))
+	_spec_auto_btn.pressed.connect(func() -> void: spectator_auto_follow_toggled.emit())
+	spec_nav_hbox.add_child(_spec_auto_btn)
 
 	var b_sp_r := Control.new()
 	b_sp_r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1789,6 +1897,8 @@ func _apply_chrome_for_mode() -> void:
 
 	_turn_panel.visible = in_match and not _is_spectating
 	_spectator_panel.visible = in_match and _is_spectating
+	if _spectator_nav_panel:
+		_spectator_nav_panel.visible = in_match and _is_spectating
 	if not in_match:
 		_afk_panel.visible = false
 	_roster_panel.visible = in_match
@@ -1887,15 +1997,15 @@ func update_ping_display(ping_ms: int, synced: bool, sse_live: bool) -> void:
 	var p_txt: String = ("%dms" % ping_ms) if ping_ms > 0 else "--ms"
 	var mode_tag: String = "SSE CANLI" if sse_live else "YEDEK"
 	if not synced or ping_ms > 280:
-		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.32, 0.08, 0.08, 0.90), Color(0.96, 0.36, 0.32, 0.88), 9, 10, 4))
+		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.22, 0.04, 0.04, 0.95), Color(0.96, 0.36, 0.32, 0.88), 9, 10, 4))
 		_ping_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.76))
 		_ping_label.text = "PING: %s • GECİKMELİ (%s)" % [p_txt, mode_tag]
 	elif ping_ms > 140 or not sse_live:
-		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.28, 0.20, 0.06, 0.90), Color(0.96, 0.78, 0.30, 0.86), 9, 10, 4))
+		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.18, 0.12, 0.03, 0.95), Color(0.96, 0.78, 0.30, 0.86), 9, 10, 4))
 		_ping_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.62))
 		_ping_label.text = "PING: %s • SENKRONİZE (%s)" % [p_txt, mode_tag]
 	else:
-		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.20, 0.11, 0.90), Color(0.36, 0.94, 0.54, 0.86), 9, 10, 4))
+		_ping_panel.add_theme_stylebox_override("panel", _make_style(Color(0.03, 0.12, 0.06, 0.95), Color(0.36, 0.94, 0.54, 0.86), 9, 10, 4))
 		_ping_label.add_theme_color_override("font_color", Color(0.70, 1.0, 0.78))
 		_ping_label.text = "PING: %s • %s" % [p_txt, mode_tag]
 
@@ -2123,6 +2233,8 @@ func show_match_end_overlay(winner_name: String, player_won: bool, summary: Dict
 	clear_death_overlay()
 
 	_spectator_panel.visible = false
+	if _spectator_nav_panel:
+		_spectator_nav_panel.visible = false
 	_turn_panel.visible = false
 	_afk_panel.visible = false
 	_cards_panel.visible = false
@@ -2211,10 +2323,14 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 			_turn_panel.visible = false
 			_afk_panel.visible = false
 			_spectator_panel.visible = true
+			if _spectator_nav_panel:
+				_spectator_nav_panel.visible = true
 			_spectator_sub_label.text = "(Sıra: %s)" % active_name
 		else:
 			_turn_panel.visible = true
 			_spectator_panel.visible = false
+			if _spectator_nav_panel:
+				_spectator_nav_panel.visible = false
 			_turn_banner_label.text = "SIRA SENDE" if active_id == local_id else "SIRA: %s" % active_name.to_upper()
 
 	for child in _roster_vbox.get_children():
@@ -2342,7 +2458,6 @@ func set_target_selection(active: bool, targets: Array) -> void:
 	_target_panel.visible = true
 
 	var locked_tid: String = ""
-	var locked_name: String = ""
 	for t in targets:
 		var td: Dictionary = t as Dictionary
 		var tid: String = str(td.get("id", ""))
@@ -2351,28 +2466,41 @@ func set_target_selection(active: bool, targets: Array) -> void:
 		var tb := Button.new()
 		if is_locked:
 			locked_tid = tid
-			locked_name = tname
-			tb.text = "🎯 ATEŞ ET: %s" % tname.to_upper()
-			_style_button(tb, Color(0.68, 0.12, 0.12, 0.98), Color(1.0, 0.44, 0.36, 0.98), 13, Vector2(154, 46), true)
+			tb.text = "▸ %s" % tname.to_upper()
+			var sel_bg := Color(0.42, 0.28, 0.08, 0.98)
+			var sel_bd := Color(1.0, 0.84, 0.32, 1.0)
+			_style_button(tb, sel_bg, sel_bd, 13, Vector2(138, 46), true)
+			var sel_sb: StyleBoxFlat = _make_style(sel_bg, sel_bd, 11, 13, 7, 3, true)
+			tb.add_theme_stylebox_override("normal", sel_sb)
+			tb.add_theme_stylebox_override("hover", sel_sb)
 		else:
-			tb.text = "[HEDEF] %s" % tname.to_upper()
-			_style_button(tb, Color(0.10, 0.38, 0.20, 0.96), Color(0.36, 1.0, 0.58, 0.94), 13, Vector2(134, 46), true)
-		tb.pressed.connect(func() -> void: target_selected.emit(tid))
+			tb.text = tname.to_upper()
+			_style_button(tb, Color(0.08, 0.28, 0.16, 0.95), Color(0.32, 0.84, 0.50, 0.88), 13, Vector2(126, 46), false)
+		tb.pressed.connect(_on_target_btn_pressed.bind(tid))
 		_target_hbox.add_child(tb)
-
-	if not locked_tid.is_empty():
-		var fire_btn := Button.new()
-		fire_btn.text = "TETİĞİ ÇEK (%s)" % locked_name.to_upper()
-		_style_button(fire_btn, Color(0.76, 0.10, 0.10, 0.98), Color(1.0, 0.72, 0.36, 0.98), 13, Vector2(160, 46), true)
-		var captured_id: String = locked_tid
-		fire_btn.pressed.connect(func() -> void: target_selected.emit(captured_id))
-		_target_hbox.add_child(fire_btn)
 
 	var cancel_btn := Button.new()
 	cancel_btn.text = "İPTAL"
-	_style_button(cancel_btn, Color(0.30, 0.12, 0.12, 0.94), Color(0.90, 0.44, 0.38, 0.85), 13, Vector2(78, 46))
+	_style_button(cancel_btn, Color(0.18, 0.15, 0.14, 0.94), Color(0.62, 0.54, 0.48, 0.80), 13, Vector2(78, 46))
 	cancel_btn.pressed.connect(func() -> void: target_select_cancelled.emit())
 	_target_hbox.add_child(cancel_btn)
+
+	# Single rightmost crimson confirm button!
+	var fire_btn := Button.new()
+	fire_btn.text = "TETİĞİ ÇEK"
+	_style_button(fire_btn, Color(0.76, 0.10, 0.10, 0.98), Color(1.0, 0.44, 0.34, 0.98), 14, Vector2(148, 46), not locked_tid.is_empty())
+	fire_btn.disabled = locked_tid.is_empty()
+	if not locked_tid.is_empty():
+		fire_btn.pressed.connect(_on_target_fire_pressed.bind(locked_tid))
+	_target_hbox.add_child(fire_btn)
+
+
+func _on_target_btn_pressed(tid: String) -> void:
+	target_selected.emit(tid)
+
+
+func _on_target_fire_pressed(tid: String) -> void:
+	target_fire_confirmed.emit(tid)
 
 
 func set_player_controls(can_spin: bool, can_pull: bool, show_spin: bool) -> void:
@@ -2409,10 +2537,81 @@ func set_spectator_mode(is_spectating: bool) -> void:
 	if _ui_mode == UIMode.IN_MATCH:
 		_turn_panel.visible = not is_spectating
 		_spectator_panel.visible = is_spectating
+		if _spectator_nav_panel:
+			_spectator_nav_panel.visible = is_spectating
 		_spectator_restart_btn.visible = is_spectating and not _is_online_match
 	else:
 		_spectator_panel.visible = false
+		if _spectator_nav_panel:
+			_spectator_nav_panel.visible = false
 		_spectator_restart_btn.visible = false
+
+
+func update_spectator_target(target_name: String, auto_follow: bool) -> void:
+	if _spec_target_label:
+		_spec_target_label.text = "İZLENEN: %s" % target_name.to_upper()
+	if _spec_auto_btn:
+		_spec_auto_btn.text = "OTO TAKİP: %s" % ("AÇIK" if auto_follow else "KAPALI")
+		_style_button(
+			_spec_auto_btn,
+			Color(0.10, 0.34, 0.20, 0.95) if auto_follow else Color(0.18, 0.14, 0.13, 0.92),
+			Color(0.42, 0.94, 0.56, 0.88) if auto_follow else Color(0.58, 0.48, 0.40, 0.72),
+			11,
+			Vector2(126, 36)
+		)
+
+
+func _set_eyelid_progress(p: float) -> void:
+	var c: float = clampf(p, 0.0, 1.0)
+	var show_any: bool = (c > 0.001)
+	if _eyelid_top:
+		_eyelid_top.visible = show_any
+		_eyelid_top.anchor_top = 0.0
+		_eyelid_top.anchor_bottom = 0.58 * c
+	if _eyelid_bottom:
+		_eyelid_bottom.visible = show_any
+		_eyelid_bottom.anchor_top = 1.0 - 0.58 * c
+		_eyelid_bottom.anchor_bottom = 1.0
+	if _eyelid_blackout:
+		var blk_a: float = clampf((c - 0.82) / 0.18, 0.0, 1.0)
+		_eyelid_blackout.visible = (blk_a > 0.001)
+		_eyelid_blackout.color.a = blk_a
+
+
+func open_eyelids(duration: float = 0.50) -> void:
+	if _eyelid_tween and _eyelid_tween.is_valid():
+		_eyelid_tween.kill()
+	_eyelid_tween = create_tween()
+	_eyelid_tween.tween_method(_set_eyelid_progress, 1.0, 0.0, maxf(0.05, duration)) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if _death_stamp_panel and _death_stamp_panel.visible:
+		var fade_tw := create_tween()
+		fade_tw.tween_property(_death_stamp_panel, "modulate:a", 0.0, 0.25)
+		fade_tw.chain().tween_callback(func() -> void:
+			if _death_stamp_panel:
+				_death_stamp_panel.visible = false
+		)
+	if _death_vignette_rect:
+		var v_tw := create_tween()
+		v_tw.tween_property(_death_vignette_rect, "modulate:a", 0.16, 0.45)
+	if _death_dim_rect:
+		var d_tw := create_tween()
+		d_tw.tween_property(_death_dim_rect, "color:a", 0.0, 0.45)
+
+
+func play_spectator_blink(on_mid_dark: Callable, close_dur: float = 0.24, hold_dur: float = 0.14, open_dur: float = 0.28) -> void:
+	if _eyelid_tween and _eyelid_tween.is_valid():
+		_eyelid_tween.kill()
+	_eyelid_tween = create_tween()
+	_eyelid_tween.tween_method(_set_eyelid_progress, 0.0, 1.0, close_dur) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_eyelid_tween.chain().tween_callback(func() -> void:
+		if on_mid_dark.is_valid():
+			on_mid_dark.call()
+	)
+	_eyelid_tween.chain().tween_interval(hold_dur)
+	_eyelid_tween.chain().tween_method(_set_eyelid_progress, 1.0, 0.0, open_dur) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 
 func set_tension_vignette(active: bool) -> void:
@@ -2444,6 +2643,8 @@ func play_death_sequence(killer_name: String, is_self_shot: bool) -> void:
 	_cards_panel.visible = false
 	_action_bar.visible = false
 	_target_panel.visible = false
+	if _spectator_nav_panel:
+		_spectator_nav_panel.visible = false
 	_emote_popup.visible = false
 	for child in _cards_hbox.get_children():
 		_cards_hbox.remove_child(child)
@@ -2452,6 +2653,14 @@ func play_death_sequence(killer_name: String, is_self_shot: bool) -> void:
 	play_crimson_hit_flash()
 	if _death_tween and _death_tween.is_valid():
 		_death_tween.kill()
+	if _eyelid_tween and _eyelid_tween.is_valid():
+		_eyelid_tween.kill()
+
+	_set_eyelid_progress(0.0)
+	_eyelid_tween = create_tween()
+	_eyelid_tween.tween_interval(0.25)
+	_eyelid_tween.chain().tween_method(_set_eyelid_progress, 0.0, 1.0, 0.70) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 
 	if _death_stamp_title:
 		_death_stamp_title.text = "ELENDİN"
@@ -2475,23 +2684,13 @@ func play_death_sequence(killer_name: String, is_self_shot: bool) -> void:
 		_death_tween.tween_property(_death_stamp_panel, "modulate:a", 1.0, 0.22)
 		_death_tween.tween_property(_death_stamp_panel, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
-	_death_tween.chain().tween_interval(1.10)
-	_death_tween.chain().set_parallel(true)
-	if _death_stamp_panel:
-		_death_tween.tween_property(_death_stamp_panel, "modulate:a", 0.0, 0.35)
-	if _death_vignette_rect:
-		_death_tween.tween_property(_death_vignette_rect, "modulate:a", 0.24, 0.45)
-	if _death_dim_rect:
-		_death_tween.tween_property(_death_dim_rect, "color:a", 0.0, 0.45)
-	_death_tween.chain().tween_callback(func() -> void:
-		if _death_stamp_panel:
-			_death_stamp_panel.visible = false
-	)
-
 
 func clear_death_overlay() -> void:
 	if _death_tween and _death_tween.is_valid():
 		_death_tween.kill()
+	if _eyelid_tween and _eyelid_tween.is_valid():
+		_eyelid_tween.kill()
+	_set_eyelid_progress(0.0)
 	if _death_vignette_rect:
 		_death_vignette_rect.modulate.a = 0.0
 	if _death_dim_rect:

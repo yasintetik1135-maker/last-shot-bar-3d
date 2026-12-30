@@ -24,6 +24,9 @@ signal player_cards_updated(cards: Array, can_use_cards: bool)
 signal toast_requested(text: String, accent: String, duration: float)
 signal clear_toast_requested
 signal spectator_mode_changed(is_spectating: bool)
+signal spectator_target_changed(target_name: String, auto_follow: bool)
+signal eyelids_open_requested(duration: float)
+signal spectator_blink_requested(on_mid_dark: Callable)
 signal tension_vignette_changed(active: bool)
 signal player_hit_flash_requested
 signal local_player_eliminated(killer_name: String, is_self_shot: bool)
@@ -56,12 +59,18 @@ var _match_gen: int = 0
 var _waiting_for_player_spin: bool = false
 var _waiting_for_player_pull: bool = false
 var _player_can_use_cards: bool = false
+var _offline_peeked_this_turn: bool = false
 var _selecting_target: bool = false
 var _preview_target_id: String = ""
 var _gun_tween: Tween
 var _tremor_active: bool = false
 var _tremor_base_transform: Transform3D
 var _attached_bot: NoirCharacter = null
+
+# 1st-Person Spectator POV state
+var _is_local_spectating: bool = false
+var _spectate_target_index: int = -1
+var _spectator_auto_follow: bool = true
 
 # Optimistic Local Execution state (zero perceived lag on local button presses)
 var _optimistic_spin_active: bool = false
@@ -143,16 +152,15 @@ func _process(delta: float) -> void:
 					var aid_str: String = str(actor_dict.get("id", ""))
 					_host_handle_action(aid_str, "pull", -1, aid_str, true)
 
+	if _is_local_spectating:
+		_update_spectator_head_visibility()
+
 	if not bar_scene or not bar_scene.revolver:
 		return
 	var rev: Revolver3D = bar_scene.revolver
 
-	# Smooth transform.interpolate_with tracking to active bot's/remote player's gloved hand (ZERO teleport!)
+	# Revolver moves as a true scene-tree child of WeaponSocket while held by a bot/remote player
 	if _attached_bot != null and is_instance_valid(_attached_bot):
-		var sock: Transform3D = _attached_bot.get_gun_socket_transform()
-		var target_xf := Transform3D(sock.basis.scaled(Vector3.ONE * rev.heroic_scale), sock.origin)
-		var blend: float = clampf(delta * 18.0, 0.0, 1.0)
-		rev.global_transform = rev.global_transform.interpolate_with(target_xf, blend)
 		return
 
 	# Subtle hand tremor on the 3D revolver when the local player pulls the trigger
@@ -211,6 +219,8 @@ func stop_and_return_to_menu() -> void:
 	_waiting_for_player_spin = false
 	_waiting_for_player_pull = false
 	_player_can_use_cards = false
+	_offline_peeked_this_turn = false
+	_exit_spectator_pov()
 	_exit_target_select_visuals()
 	_tremor_active = false
 	_attached_bot = null
@@ -240,9 +250,11 @@ func stop_and_return_to_menu() -> void:
 		sound_manager.stop_heartbeat()
 	if bar_scene:
 		bar_scene.set_tension_light(false)
+		bar_scene.detach_revolver_to_table_parent()
 		bar_scene.setup_offline_bots()
 		if bar_scene.revolver:
 			bar_scene.revolver.cancel_optimistic_spin()
+			bar_scene.revolver.reset_cylinder_closed()
 			_move_revolver_to(bar_scene.get_table_gun_transform(), 0.35)
 	if table_camera:
 		table_camera.set_tension_zoom(false)
@@ -352,7 +364,7 @@ func try_select_3d_target_at_screen_pos(screen_pos: Vector2) -> bool:
 			best_dist = d
 			best_pid = str(p["id"])
 	if not best_pid.is_empty():
-		request_player_preview_or_shoot_target(best_pid)
+		request_player_select_target(best_pid)
 		return true
 	return false
 
@@ -370,7 +382,9 @@ func start_match(config: Dictionary) -> void:
 	_online_anim_busy = false
 	_online_game_queue.clear()
 	_clear_optimistic_state()
+	_exit_spectator_pov()
 	_exit_target_select_visuals()
+	_offline_peeked_this_turn = false
 	_afk_active = false
 	afk_timer_updated.emit(false, 0, false)
 
@@ -381,6 +395,7 @@ func start_match(config: Dictionary) -> void:
 
 	if bar_scene:
 		bar_scene.hide_character_preview()
+		bar_scene.detach_revolver_to_table_parent()
 		bar_scene.setup_offline_bots()
 
 	is_match_running = true
@@ -416,25 +431,23 @@ func start_match(config: Dictionary) -> void:
 	_emit_player_cards()
 	_emit_snapshot()
 
-	if bar_scene and bar_scene.revolver:
-		bar_scene.revolver.reload_bullets(initial_bullets)
-		if sound_manager:
-			sound_manager.play_reload()
-		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.35)
 	if table_camera:
 		table_camera.focus_table_overview()
 
 	var mode_label: String = "HER TURDA ÇEVİR • %d MERMİ" % initial_bullets if rule_mode == RuleMode.SPIN_EVERY_TURN else "ARTAN GERİLİM • %d MERMİ" % initial_bullets
-	toast_requested.emit(mode_label, "amber", 1.4)
-	await get_tree().create_timer(0.95).timeout
-	if gen != _match_gen:
-		return
+	toast_requested.emit(mode_label, "amber", 1.5)
 
-	if rule_mode == RuleMode.NO_RESPIN_ESCALATING and bar_scene and bar_scene.revolver:
-		if sound_manager:
-			sound_manager.play_cylinder_spin(1.15)
-		bar_scene.revolver.spin_cylinder(2)
-		await bar_scene.revolver.spin_finished
+	if bar_scene and bar_scene.revolver:
+		bar_scene.revolver.reset_cylinder_closed()
+		bar_scene.revolver.reload_bullets(initial_bullets)
+		var loaded_init: Array[int] = bar_scene.revolver.loaded_chambers.duplicate()
+		var init_ch: int = (randi() % Revolver3D.CHAMBER_COUNT) if rule_mode == RuleMode.NO_RESPIN_ESCALATING else 0
+		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.25)
+		await _play_cinematic_reload(loaded_init, loaded_init, init_ch, false, false, gen)
+		if gen != _match_gen:
+			return
+	else:
+		await get_tree().create_timer(0.85).timeout
 		if gen != _match_gen:
 			return
 
@@ -537,12 +550,22 @@ func _emit_snapshot() -> void:
 	})
 
 
+func _attach_revolver_to_character(ch: NoirCharacter, duration: float = 0.28) -> void:
+	if not bar_scene or not bar_scene.revolver or not ch or not is_instance_valid(ch):
+		return
+	if _gun_tween and _gun_tween.is_valid():
+		_gun_tween.kill()
+	_attached_bot = ch
+	bar_scene.attach_revolver_to_socket(ch, duration)
+
+
 func _move_revolver_to(target_xform: Transform3D, duration: float = 0.36) -> void:
 	if not bar_scene or not bar_scene.revolver:
 		return
 	_attached_bot = null
 	if _gun_tween and _gun_tween.is_valid():
 		_gun_tween.kill()
+	bar_scene.detach_revolver_to_table_parent()
 	var rev: Revolver3D = bar_scene.revolver
 	var start_xf: Transform3D = rev.global_transform
 	var end_xf := Transform3D(target_xform.basis.orthonormalized().scaled(Vector3.ONE * rev.heroic_scale), target_xform.origin)
@@ -553,7 +576,8 @@ func _move_revolver_to(target_xform: Transform3D, duration: float = 0.36) -> voi
 
 	_gun_tween = create_tween()
 	_gun_tween.tween_method(func(weight: float) -> void:
-		rev.global_transform = start_xf.interpolate_with(end_xf, weight)
+		if is_instance_valid(rev):
+			rev.global_transform = start_xf.interpolate_with(end_xf, weight)
 	, 0.0, 1.0, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 
 
@@ -563,6 +587,7 @@ func _drop_revolver_to_table() -> void:
 	_attached_bot = null
 	if _gun_tween and _gun_tween.is_valid():
 		_gun_tween.kill()
+	bar_scene.detach_revolver_to_table_parent()
 	var rev: Revolver3D = bar_scene.revolver
 	var target_xform: Transform3D = bar_scene.get_table_gun_transform()
 	var start_xf: Transform3D = rev.global_transform
@@ -570,8 +595,203 @@ func _drop_revolver_to_table() -> void:
 
 	_gun_tween = create_tween()
 	_gun_tween.tween_method(func(weight: float) -> void:
-		rev.global_transform = start_xf.interpolate_with(end_xf, weight)
+		if is_instance_valid(rev):
+			rev.global_transform = start_xf.interpolate_with(end_xf, weight)
 	, 0.0, 1.0, 0.30).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+
+
+func _play_cinematic_reload(chambers_to_insert: Array[int], final_loaded: Array[int], final_chamber: int, eject_spent: bool, add_only: bool, gen: int) -> void:
+	if not bar_scene or not bar_scene.revolver:
+		return
+	var rev: Revolver3D = bar_scene.revolver
+	var viewer_pos: Vector3 = table_camera.global_position if table_camera else Vector3(0.0, 1.46, 1.18)
+	var showcase_xf: Transform3D = bar_scene.get_reload_showcase_transform(viewer_pos)
+
+	# 1. Lift revolver above table center angled toward viewer
+	_move_revolver_to(showcase_xf, 0.24)
+	await get_tree().create_timer(0.25).timeout
+	if gen != _match_gen:
+		rev.reset_cylinder_closed()
+		return
+
+	# 2. Swing cylinder out + optionally eject spent brass casing onto table
+	rev.open_cylinder(0.22)
+	if sound_manager:
+		sound_manager.play_cylinder_open()
+	if eject_spent:
+		await get_tree().create_timer(0.08).timeout
+		if gen != _match_gen:
+			rev.reset_cylinder_closed()
+			return
+		rev.spawn_ejecting_spent_shell(rev.current_chamber, BarScene.TABLE_TOP_Y)
+		get_tree().create_timer(0.20).timeout.connect(func() -> void:
+			if sound_manager and gen == _match_gen:
+				sound_manager.play_shell_drop()
+		)
+		await get_tree().create_timer(0.18).timeout
+	else:
+		await get_tree().create_timer(0.26).timeout
+	if gen != _match_gen:
+		rev.reset_cylinder_closed()
+		return
+
+	# 3. Hide only new bullets (add_only) or all bullets (full reload), then insert one by one
+	if add_only:
+		rev.hide_specific_bullets_for_reload(chambers_to_insert)
+	else:
+		rev.hide_all_bullets_for_reload()
+
+	for idx in range(chambers_to_insert.size()):
+		if gen != _match_gen:
+			rev.reset_cylinder_closed()
+			return
+		var ch_i: int = int(chambers_to_insert[idx])
+		rev.insert_bullet_visual(ch_i, 0.14)
+		if sound_manager:
+			sound_manager.play_bullet_insert(1.0 + float(idx) * 0.06)
+		await get_tree().create_timer(0.19).timeout
+
+	if gen != _match_gen:
+		rev.reset_cylinder_closed()
+		return
+
+	# 4. Sync final chamber list & snap cylinder shut with heavy "KLAK"
+	await get_tree().create_timer(0.06).timeout
+	if gen != _match_gen:
+		rev.reset_cylinder_closed()
+		return
+	rev.sync_chamber_state(final_loaded, rev.current_chamber)
+	rev.close_cylinder(0.16)
+	get_tree().create_timer(0.12).timeout.connect(func() -> void:
+		if sound_manager and gen == _match_gen:
+			sound_manager.play_cylinder_close()
+	)
+	await get_tree().create_timer(0.22).timeout
+	if gen != _match_gen:
+		rev.reset_cylinder_closed()
+		return
+
+	# 5. Fast spin & lower back onto center felt mat
+	rev.quick_spin_to_chamber(final_chamber, 0.42, 2)
+	if sound_manager:
+		sound_manager.play_cylinder_spin(0.42)
+	await get_tree().create_timer(0.14).timeout
+	if gen != _match_gen:
+		rev.reset_cylinder_closed()
+		return
+	_move_revolver_to(bar_scene.get_table_gun_transform(), 0.28)
+	await get_tree().create_timer(0.32).timeout
+
+
+func _get_spectatable_indices() -> Array[int]:
+	var out: Array[int] = []
+	for i in range(players.size()):
+		if i == local_player_index:
+			continue
+		var p: Dictionary = players[i]
+		if not bool(p.get("alive", false)):
+			continue
+		var ch: Variant = p.get("character", null)
+		if ch != null and is_instance_valid(ch):
+			out.append(i)
+	return out
+
+
+func _pick_initial_spectate_index(preferred_idx: int = -1) -> int:
+	var list: Array[int] = _get_spectatable_indices()
+	if list.is_empty():
+		return -1
+	if preferred_idx >= 0 and list.has(preferred_idx):
+		return preferred_idx
+	if list.has(current_turn_index):
+		return current_turn_index
+	return list[0]
+
+
+func _focus_spectator_on_index(idx: int, snap_instant: bool) -> void:
+	if idx < 0 or idx >= players.size():
+		return
+	var p: Dictionary = players[idx]
+	if not bool(p.get("alive", false)):
+		return
+	var ch: NoirCharacter = p.get("character", null) as NoirCharacter
+	if ch == null or not is_instance_valid(ch):
+		return
+	_spectate_target_index = idx
+	_update_spectator_head_visibility()
+	if table_camera:
+		table_camera.focus_spectator_pov(ch.get_first_person_eye_position(), ch.get_first_person_look_target(), snap_instant)
+	spectator_target_changed.emit(str(p.get("name", "Oyuncu")), _spectator_auto_follow)
+
+
+func _exit_spectator_pov() -> void:
+	_is_local_spectating = false
+	_spectate_target_index = -1
+	for p in players:
+		var ch: Variant = p.get("character", null)
+		if ch != null and is_instance_valid(ch):
+			(ch as NoirCharacter).set_first_person_head_hidden(false)
+
+
+func _update_spectator_head_visibility() -> void:
+	if not table_camera:
+		return
+	var cam_pos: Vector3 = table_camera.global_position
+	for i in range(players.size()):
+		var ch: Variant = players[i].get("character", null)
+		if ch == null or not is_instance_valid(ch):
+			continue
+		var nc := ch as NoirCharacter
+		var should_hide: bool = (i == _spectate_target_index) or (cam_pos.distance_to(nc.get_first_person_eye_position()) < 0.32)
+		nc.set_first_person_head_hidden(should_hide)
+
+
+func _update_camera_for_active_turn(active_idx: int, actor_ch: NoirCharacter) -> void:
+	if not table_camera:
+		return
+	if _is_local_spectating:
+		var spec_list: Array[int] = _get_spectatable_indices()
+		if _spectator_auto_follow and spec_list.has(active_idx):
+			_focus_spectator_on_index(active_idx, false)
+		elif not spec_list.has(_spectate_target_index) and not spec_list.is_empty():
+			_focus_spectator_on_index(spec_list[0], false)
+		return
+	if actor_ch and is_instance_valid(actor_ch):
+		table_camera.focus_bot(actor_ch.get_head_focus_position())
+
+
+func request_spectator_prev() -> void:
+	if not _is_local_spectating:
+		return
+	var list: Array[int] = _get_spectatable_indices()
+	if list.is_empty():
+		return
+	var cur_pos: int = list.find(_spectate_target_index)
+	var nxt_pos: int = (cur_pos - 1 + list.size()) % list.size() if cur_pos >= 0 else 0
+	_focus_spectator_on_index(list[nxt_pos], false)
+
+
+func request_spectator_next() -> void:
+	if not _is_local_spectating:
+		return
+	var list: Array[int] = _get_spectatable_indices()
+	if list.is_empty():
+		return
+	var cur_pos: int = list.find(_spectate_target_index)
+	var nxt_pos: int = (cur_pos + 1) % list.size() if cur_pos >= 0 else 0
+	_focus_spectator_on_index(list[nxt_pos], false)
+
+
+func request_spectator_toggle_auto_follow() -> void:
+	_spectator_auto_follow = not _spectator_auto_follow
+	var tgt_name: String = "---"
+	if _spectate_target_index >= 0 and _spectate_target_index < players.size():
+		tgt_name = str(players[_spectate_target_index].get("name", "Oyuncu"))
+	spectator_target_changed.emit(tgt_name, _spectator_auto_follow)
+	if _is_local_spectating and _spectator_auto_follow:
+		var spec_list: Array[int] = _get_spectatable_indices()
+		if spec_list.has(current_turn_index):
+			_focus_spectator_on_index(current_turn_index, false)
 
 
 func _begin_turn(gen: int) -> void:
@@ -600,6 +820,7 @@ func _begin_turn(gen: int) -> void:
 		_begin_turn(gen)
 		return
 
+	_offline_peeked_this_turn = false
 	turn_number += 1
 	_set_active_bot_flag(current_turn_index)
 	_emit_snapshot()
@@ -617,7 +838,7 @@ func _run_player_turn(gen: int) -> void:
 	_emit_player_cards()
 	player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
 
-	if table_camera:
+	if table_camera and not _is_local_spectating:
 		table_camera.focus_player_turn()
 	if bar_scene:
 		_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.42)
@@ -692,6 +913,7 @@ func request_player_use_card(card_slot_index: int) -> void:
 			_begin_turn(gen)
 
 		CardType.MAGNIFIER:
+			_offline_peeked_this_turn = true
 			var is_loaded: bool = bar_scene.revolver.is_current_chamber_loaded() if (bar_scene and bar_scene.revolver) else false
 			if is_loaded:
 				toast_requested.emit("BÜYÜTEÇ (GİZLİ): YUVA DOLU! (Başkasına sıkabilirsin)", "red", 2.0)
@@ -796,17 +1018,13 @@ func request_player_cancel_target_select() -> void:
 	player_controls_changed.emit(_waiting_for_player_spin, _waiting_for_player_pull, rule_mode == RuleMode.SPIN_EVERY_TURN)
 
 
-func request_player_preview_or_shoot_target(target_id: String) -> void:
+func request_player_select_target(target_id: String) -> void:
 	if not _waiting_for_player_pull or not is_match_running:
 		return
 	var target_idx: int = _find_player_index_by_id(target_id)
 	if target_idx < 0 or target_idx == local_player_index or not bool(players[target_idx].get("alive", false)):
 		return
-	# Second tap on the already-aimed target fires immediately!
-	if _preview_target_id == target_id:
-		request_player_shoot_target(target_id)
-		return
-	# First tap locks camera & 3D revolver onto target + broadcasts live aim intimidation to room!
+	# Selection ONLY — firing requires pressing the single right-side red "TETİĞİ ÇEK" button!
 	_preview_target_id = target_id
 	var target_head: Vector3 = _get_target_head_world_pos(target_idx)
 	if table_camera:
@@ -822,7 +1040,11 @@ func request_player_preview_or_shoot_target(target_id: String) -> void:
 	target_selection_changed.emit(true, opponents)
 	if is_online_mode and OnlineManager.is_in_room:
 		OnlineManager.send_aim_preview(target_idx, target_id)
-	toast_requested.emit("NİŞAN ALINDI: %s • ATEŞ ET!" % str(players[target_idx]["name"]).to_upper(), "red", 1.5)
+	toast_requested.emit("NİŞAN ALINDI: %s" % str(players[target_idx]["name"]).to_upper(), "red", 1.3)
+
+
+func request_player_preview_or_shoot_target(target_id: String) -> void:
+	request_player_select_target(target_id)
 
 
 func request_player_shoot_target(target_id: String) -> void:
@@ -860,11 +1082,11 @@ func handle_remote_aim_preview(actor_id: String, target_seat: int, target_id: St
 		return
 	actor_ch.set_aim_target_world(_get_target_head_world_pos(tgt_idx))
 	actor_ch.set_arm_pose(NoirCharacter.ArmPose.AIM_TARGET, 0.28)
-	_attached_bot = actor_ch
+	_attach_revolver_to_character(actor_ch, 0.28)
 	if tgt_idx == local_player_index:
 		toast_requested.emit("%s SANA NİŞAN ALDI!" % str(players[actor_idx]["name"]).to_upper(), "red", 1.3)
 	else:
-		toast_requested.emit("%s -> %s'E NİŞAN ALDI" % [str(players[actor_idx]["name"]).to_upper(), str(players[tgt_idx]["name"]).to_upper()], "amber", 1.1)
+		toast_requested.emit("%s -> %s HEDEF ALDI!" % [str(players[actor_idx]["name"]).to_upper(), str(players[tgt_idx]["name"]).to_upper()], "amber", 1.1)
 
 
 func _execute_offline_player_shot(target_idx: int) -> void:
@@ -888,7 +1110,7 @@ func _execute_offline_player_shot(target_idx: int) -> void:
 	if sound_manager:
 		sound_manager.play_hammer_cock()
 		sound_manager.start_heartbeat()
-	if table_camera:
+	if table_camera and not _is_local_spectating:
 		if is_self:
 			table_camera.set_tension_zoom(true)
 		else:
@@ -932,8 +1154,7 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 	player_controls_changed.emit(false, false, false)
 
 	var ch: NoirCharacter = bot_data["character"]
-	if table_camera and ch:
-		table_camera.focus_bot(ch.get_head_focus_position())
+	_update_camera_for_active_turn(current_turn_index, ch)
 
 	# Smart Bar Card usage by bot (supports all 4 secret cards!)
 	var skip_spin_after_peek: bool = false
@@ -962,7 +1183,7 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 					if sound_manager:
 						sound_manager.play_card_use()
 					_emit_snapshot()
-					toast_requested.emit("%s -> %s KELEPÇELEDİ!" % [str(bot_data["name"]), str(players[nxt_i]["name"])], "amber", 1.25)
+					toast_requested.emit("KELEPÇE! %s -> %s 1 TUR KİLİTLENDİ" % [str(bot_data["name"]), str(players[nxt_i]["name"])], "amber", 1.25)
 					await get_tree().create_timer(0.60).timeout
 					if gen != _match_gen:
 						return
@@ -987,6 +1208,7 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 					return
 			elif b_cards.has(CardType.MAGNIFIER) and randf() < 0.40:
 				b_cards.erase(CardType.MAGNIFIER)
+				_offline_peeked_this_turn = true
 				if sound_manager:
 					sound_manager.play_card_use()
 				toast_requested.emit("%s BÜYÜTEÇ ile yuvaya baktı..." % str(bot_data["name"]), "amber", 1.15)
@@ -1000,15 +1222,13 @@ func _run_bot_turn(bot_data: Dictionary, gen: int) -> void:
 				if gen != _match_gen:
 					return
 
-	# Bot grabs revolver from table
+	# Bot grabs revolver directly into WeaponSocket child hierarchy
 	if ch:
-		ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.38)
-		_move_revolver_to(ch.get_gun_socket_transform(), 0.36)
+		ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.36)
+		_attach_revolver_to_character(ch, 0.34)
 	await get_tree().create_timer(0.40).timeout
 	if gen != _match_gen:
 		return
-
-	_attached_bot = ch
 
 	if rule_mode == RuleMode.SPIN_EVERY_TURN and not skip_spin_after_peek and bar_scene and bar_scene.revolver:
 		if sound_manager:
@@ -1088,7 +1308,7 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 			rev.advance_one_chamber()
 
 		var courage_awarded: bool = false
-		if is_self and bar_cards_enabled:
+		if is_self and bar_cards_enabled and not _offline_peeked_this_turn:
 			var a_cards: Array = actor["cards"]
 			if a_cards.size() < MAX_CARDS_COUNT:
 				a_cards.append(randi() % CARD_TYPE_COUNT)
@@ -1133,15 +1353,15 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 
 		clear_toast_requested.emit()
 
-		# Escalating Table rule: every 6 dry fires, add +1 live bullet!
+		# Escalating Table rule: every 6 dry fires, add +1 live bullet with cinematic 3D reload!
 		if escalating_table and dry_fires_since_escalation >= 6:
 			dry_fires_since_escalation = 0
-			if rev.add_extra_bullet():
-				if sound_manager:
-					sound_manager.play_reload()
-				toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.45)
+			var added_ch: int = rev.add_extra_bullet_and_get_chamber()
+			if added_ch >= 0:
+				var loaded_now: Array[int] = rev.loaded_chambers.duplicate()
+				toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.65)
 				_emit_snapshot()
-				await get_tree().create_timer(0.90).timeout
+				await _play_cinematic_reload([added_ch], loaded_now, rev.current_chamber, false, true, gen)
 				if gen != _match_gen:
 					return
 
@@ -1169,12 +1389,16 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 
 		_drop_revolver_to_table()
 
+		var target_idx_off: int = int(target.get("seat_index", -1))
+		var actor_idx_off: int = int(actor.get("seat_index", -1))
+		var spectated_died: bool = (_is_local_spectating and target_idx_off == _spectate_target_index)
+
 		if target["character"]:
 			(target["character"] as NoirCharacter).play_eliminate_animation()
 			if is_self:
 				toast_requested.emit("%s ELENDİ!" % str(target["name"]).to_upper(), "red", 1.6)
 			else:
-				toast_requested.emit("%s, %s'İ VURDU — ELENDİ!" % [str(actor["name"]).to_upper(), str(target["name"]).to_upper()], "red", 1.65)
+				toast_requested.emit("%s VURDU -> %s ELENDİ!" % [str(actor["name"]).to_upper(), str(target["name"]).to_upper()], "red", 1.65)
 			_trigger_random_bot_reaction(BOT_ELIM_REACTIONS)
 		else:
 			# Local player eliminated: dramatic 1st-person death sequence & immediate UI lock!
@@ -1189,20 +1413,51 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 
 		_emit_snapshot()
 
-		await get_tree().create_timer(1.50 if target_is_local else 1.20).timeout
-		if gen != _match_gen:
-			return
-
-		if table_camera:
-			if target_is_local:
-				table_camera.reset_death_fall()
-			table_camera.focus_table_overview()
 		if target_is_local:
-			spectator_mode_changed.emit(true)
-
-		await get_tree().create_timer(0.55).timeout
-		if gen != _match_gen:
-			return
+			await get_tree().create_timer(1.15).timeout
+			if gen != _match_gen:
+				return
+			if _alive_count() > 1:
+				_is_local_spectating = true
+				var next_spec: int = _pick_initial_spectate_index(actor_idx_off)
+				if next_spec >= 0:
+					_focus_spectator_on_index(next_spec, true)
+				spectator_mode_changed.emit(true)
+				await get_tree().create_timer(0.20).timeout
+				if gen != _match_gen:
+					return
+				eyelids_open_requested.emit(0.50)
+				await get_tree().create_timer(0.45).timeout
+			else:
+				if table_camera:
+					table_camera.reset_death_fall()
+					table_camera.focus_table_overview()
+				eyelids_open_requested.emit(0.35)
+				await get_tree().create_timer(0.40).timeout
+			if gen != _match_gen:
+				return
+		elif spectated_died:
+			await get_tree().create_timer(0.85).timeout
+			if gen != _match_gen:
+				return
+			if _alive_count() > 1:
+				var next_spec2: int = _pick_initial_spectate_index(actor_idx_off)
+				if next_spec2 >= 0:
+					spectator_blink_requested.emit(func() -> void:
+						_focus_spectator_on_index(next_spec2, true)
+					)
+					await get_tree().create_timer(0.70).timeout
+					if gen != _match_gen:
+						return
+		else:
+			await get_tree().create_timer(1.20).timeout
+			if gen != _match_gen:
+				return
+			if table_camera and not _is_local_spectating:
+				table_camera.focus_table_overview()
+			await get_tree().create_timer(0.50).timeout
+			if gen != _match_gen:
+				return
 
 		if _alive_count() <= 1:
 			_finish_match()
@@ -1213,26 +1468,17 @@ func _resolve_trigger_pull(actor: Dictionary, target: Dictionary, gen: int) -> v
 		dry_fires_since_escalation = 0
 		remaining_chambers_in_round = Revolver3D.CHAMBER_COUNT
 		rev.reload_bullets(initial_bullets)
-		if sound_manager:
-			sound_manager.play_reload()
+		var fresh_loaded: Array[int] = rev.loaded_chambers.duplicate()
+		var next_ch: int = (randi() % Revolver3D.CHAMBER_COUNT) if rule_mode == RuleMode.NO_RESPIN_ESCALATING else 0
 		if bar_cards_enabled:
 			_deal_cards_to_alive(1)
 			_emit_player_cards()
 
-		toast_requested.emit("TUR %d • YENİ MERMİ & +1 KART" % round_number, "amber", 1.35)
+		toast_requested.emit("TUR %d • YENİ MERMİ & +1 KART" % round_number, "amber", 1.65)
 		_emit_snapshot()
-
-		await get_tree().create_timer(0.90).timeout
+		await _play_cinematic_reload(fresh_loaded, fresh_loaded, next_ch, true, false, gen)
 		if gen != _match_gen:
 			return
-
-		if rule_mode == RuleMode.NO_RESPIN_ESCALATING:
-			if sound_manager:
-				sound_manager.play_cylinder_spin(1.10)
-			rev.spin_cylinder(2)
-			await rev.spin_finished
-			if gen != _match_gen:
-				return
 
 		current_turn_index = _get_next_alive_index(current_turn_index)
 		_begin_turn(gen)
@@ -1251,6 +1497,7 @@ func _trigger_random_bot_reaction(lines: Array[String]) -> void:
 func _finish_match() -> void:
 	is_match_running = false
 	_attached_bot = null
+	_exit_spectator_pov()
 	_player_can_use_cards = false
 	_exit_target_select_visuals()
 	_set_active_bot_flag(-1)
@@ -1258,6 +1505,7 @@ func _finish_match() -> void:
 	player_controls_changed.emit(false, false, false)
 	if bar_scene:
 		bar_scene.set_tension_light(false)
+		bar_scene.detach_revolver_to_table_parent()
 		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.45)
 	if table_camera:
 		table_camera.focus_table_overview()
@@ -1301,6 +1549,7 @@ func enter_online_lobby(room_data: Dictionary) -> void:
 	_waiting_for_player_spin = false
 	_waiting_for_player_pull = false
 	_player_can_use_cards = false
+	_exit_spectator_pov()
 	_exit_target_select_visuals()
 	_clear_optimistic_state()
 	_tremor_active = false
@@ -1315,8 +1564,10 @@ func enter_online_lobby(room_data: Dictionary) -> void:
 	if bar_scene:
 		bar_scene.hide_character_preview()
 		bar_scene.set_tension_light(false)
+		bar_scene.detach_revolver_to_table_parent()
 		if bar_scene.revolver:
 			bar_scene.revolver.cancel_optimistic_spin()
+			bar_scene.revolver.reset_cylinder_closed()
 			_move_revolver_to(bar_scene.get_table_gun_transform(), 0.35)
 	if table_camera:
 		table_camera.set_tension_zoom(false)
@@ -1473,6 +1724,7 @@ func _begin_new_online_match_local(new_match_id: int, running: bool) -> void:
 	_waiting_for_player_spin = false
 	_waiting_for_player_pull = false
 	_player_can_use_cards = false
+	_exit_spectator_pov()
 	_exit_target_select_visuals()
 	_clear_optimistic_state()
 	_tremor_active = false
@@ -1489,8 +1741,10 @@ func _begin_new_online_match_local(new_match_id: int, running: bool) -> void:
 	if bar_scene:
 		bar_scene.hide_character_preview()
 		bar_scene.set_tension_light(false)
+		bar_scene.detach_revolver_to_table_parent()
 		if bar_scene.revolver:
 			bar_scene.revolver.cancel_optimistic_spin()
+			bar_scene.revolver.reset_cylinder_closed()
 	tension_vignette_changed.emit(false)
 	clear_toast_requested.emit()
 	afk_timer_updated.emit(false, 0, false)
@@ -2078,7 +2332,7 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 		if not is_live:
 			actor["dry_fires"] = int(actor.get("dry_fires", 0)) + 1
 			var courage_card: bool = false
-			if tgt_idx == active_idx and not auto_afk and cards_on:
+			if tgt_idx == active_idx and not auto_afk and cards_on and not peeked:
 				var ac_raw: Variant = actor.get("cards", [])
 				var ac: Array = ac_raw if ac_raw is Array else []
 				if ac.size() < MAX_CARDS_COUNT:
@@ -2094,6 +2348,7 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				_host_game_state["current_chamber"] = (fired_chamber + 1) % Revolver3D.CHAMBER_COUNT
 
 			var escalated: bool = false
+			var escalated_chamber: int = -1
 			if esc_table and dry_since_esc >= 6:
 				dry_since_esc = 0
 				var empty_slots: Array[int] = []
@@ -2102,7 +2357,8 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 						empty_slots.append(s)
 				if empty_slots.size() > 1:
 					empty_slots.shuffle()
-					loaded.append(empty_slots[0])
+					escalated_chamber = empty_slots[0]
+					loaded.append(escalated_chamber)
 					_host_game_state["loaded_chambers"] = loaded
 					escalated = true
 			_host_game_state["dry_fires_since_escalation"] = dry_since_esc
@@ -2126,6 +2382,7 @@ func _host_handle_action(actor_id: String, action_type: String, card_slot: int, 
 				"loaded_before": loaded_before,
 				"fired_chamber": fired_chamber,
 				"escalated_bullet": escalated,
+				"escalated_chamber": escalated_chamber,
 				"courage_card": courage_card,
 				"survive_reaction": survive_react,
 			}
@@ -2475,10 +2732,18 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 	var ev_raw: Variant = game_dict.get("last_event", {})
 	var ev: Dictionary = ev_raw if ev_raw is Dictionary else {}
 	var ev_type: String = str(ev.get("type", ""))
-	var actor_idx: int = int(ev.get("actor_index", current_turn_index))
-	var actor_name: String = str(ev.get("actor_name", "Oyuncu"))
-	var target_idx: int = int(ev.get("target_index", actor_idx))
-	var target_name: String = str(ev.get("target_name", actor_name))
+	var ev_actor_id: String = str(ev.get("actor_id", ""))
+	var actor_idx: int = _find_player_index_by_id(ev_actor_id)
+	if actor_idx < 0:
+		actor_idx = int(ev.get("actor_index", current_turn_index))
+	var actor_name: String = str(players[actor_idx]["name"]) if (actor_idx >= 0 and actor_idx < players.size()) else str(ev.get("actor_name", "Oyuncu"))
+
+	var ev_target_id: String = str(ev.get("target_id", ""))
+	var target_idx: int = _find_player_index_by_id(ev_target_id)
+	if target_idx < 0:
+		target_idx = int(ev.get("target_index", actor_idx))
+	var target_name: String = str(players[target_idx]["name"]) if (target_idx >= 0 and target_idx < players.size()) else str(ev.get("target_name", actor_name))
+
 	var is_local_actor: bool = (actor_idx == local_player_index)
 	var is_local_target: bool = (target_idx == local_player_index)
 	var is_self_shot: bool = (target_idx == actor_idx)
@@ -2493,6 +2758,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 	match ev_type:
 		"match_start":
 			is_match_running = true
+			_exit_spectator_pov()
 			_clear_optimistic_state()
 			for p in players:
 				var ch_reset: NoirCharacter = p.get("character", null) as NoirCharacter
@@ -2501,29 +2767,21 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			var loaded_init: Array[int] = _array_to_int_array(game_dict.get("loaded_chambers", []))
 			var init_ch: int = int(ev.get("initial_chamber", 0))
 			if bar_scene and bar_scene.revolver:
+				bar_scene.detach_revolver_to_table_parent()
+				bar_scene.revolver.reset_cylinder_closed()
 				bar_scene.revolver.sync_chamber_state(loaded_init, 0 if rule_mode == RuleMode.NO_RESPIN_ESCALATING else init_ch)
-				if sound_manager:
-					sound_manager.play_reload()
-				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.30)
+				_move_revolver_to(bar_scene.get_table_gun_transform(), 0.25)
 			if table_camera:
 				table_camera.focus_table_overview()
 			spectator_mode_changed.emit(false)
 			_emit_player_cards()
 			_emit_snapshot()
 			var m_label: String = "HER TURDA ÇEVİR • %d MERMİ" % initial_bullets if rule_mode == RuleMode.SPIN_EVERY_TURN else "ARTAN GERİLİM • %d MERMİ" % initial_bullets
-			toast_requested.emit(m_label, "amber", 1.25)
-			await get_tree().create_timer(0.85).timeout
+			toast_requested.emit(m_label, "amber", 1.5)
+			await _play_cinematic_reload(loaded_init, loaded_init, init_ch, false, false, gen)
 			if gen != _match_gen:
 				_online_anim_busy = false
 				return
-			if rule_mode == RuleMode.NO_RESPIN_ESCALATING and bar_scene and bar_scene.revolver:
-				if sound_manager:
-					sound_manager.play_cylinder_spin(1.05)
-				bar_scene.revolver.spin_cylinder(2, init_ch)
-				await bar_scene.revolver.spin_finished
-				if gen != _match_gen:
-					_online_anim_busy = false
-					return
 			if OnlineManager.is_host:
 				await get_tree().create_timer(0.16).timeout
 				if gen == _match_gen and is_match_running:
@@ -2559,7 +2817,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				_player_can_use_cards = false
 				_emit_player_cards()
 				player_controls_changed.emit(false, false, rule_mode == RuleMode.SPIN_EVERY_TURN)
-				if table_camera:
+				if table_camera and not _is_local_spectating:
 					table_camera.focus_player_turn()
 				if bar_scene:
 					_move_revolver_to(bar_scene.get_player_gun_hold_transform(), 0.36)
@@ -2571,8 +2829,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				_set_online_local_controls_for_phase()
 			else:
 				_set_online_local_controls_for_phase()
-				if table_camera and actor_ch and is_instance_valid(actor_ch):
-					table_camera.focus_bot(actor_ch.get_head_focus_position())
+				_update_camera_for_active_turn(current_turn_index, actor_ch)
 
 			if not active_is_bot:
 				_afk_active = true
@@ -2672,15 +2929,13 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			else:
 				_optimistic_spin_active = false
 				if not is_local_actor and actor_ch and is_instance_valid(actor_ch):
-					if table_camera:
-						table_camera.focus_bot(actor_ch.get_head_focus_position())
+					_update_camera_for_active_turn(actor_idx, actor_ch)
 					actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.32)
-					_move_revolver_to(actor_ch.get_gun_socket_transform(), 0.30)
+					_attach_revolver_to_character(actor_ch, 0.30)
 					await get_tree().create_timer(0.32).timeout
 					if gen != _match_gen:
 						_online_anim_busy = false
 						return
-					_attached_bot = actor_ch
 				if bar_scene and bar_scene.revolver:
 					if sound_manager:
 						sound_manager.play_cylinder_spin(1.05)
@@ -2728,7 +2983,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 					if sound_manager:
 						sound_manager.play_hammer_cock()
 						sound_manager.start_heartbeat()
-					if table_camera:
+					if table_camera and not _is_local_spectating:
 						if not is_self_shot:
 							table_camera.focus_bot(_get_target_head_world_pos(target_idx))
 						table_camera.set_tension_zoom(true)
@@ -2754,16 +3009,14 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 					return
 			else:
 				if actor_ch and is_instance_valid(actor_ch):
-					if table_camera:
-						table_camera.focus_bot(actor_ch.get_head_focus_position())
+					_update_camera_for_active_turn(actor_idx, actor_ch)
 					if _attached_bot != actor_ch:
 						actor_ch.set_arm_pose(NoirCharacter.ArmPose.HOLD_GUN, 0.30)
-						_move_revolver_to(actor_ch.get_gun_socket_transform(), 0.28)
+						_attach_revolver_to_character(actor_ch, 0.28)
 						await get_tree().create_timer(0.32).timeout
 						if gen != _match_gen:
 							_online_anim_busy = false
 							return
-						_attached_bot = actor_ch
 					if bool(ev.get("auto_spun", false)) and bar_scene and bar_scene.revolver:
 						if sound_manager:
 							sound_manager.play_cylinder_spin(0.85)
@@ -2847,12 +3100,19 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				clear_toast_requested.emit()
 
 				if bool(ev.get("escalated_bullet", false)) and bar_scene and bar_scene.revolver:
-					bar_scene.revolver.sync_chamber_state(_array_to_int_array(game_dict.get("loaded_chambers", [])), int(game_dict.get("current_chamber", 0)))
-					if sound_manager:
-						sound_manager.play_reload()
-					toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.35)
+					var new_loaded: Array[int] = _array_to_int_array(game_dict.get("loaded_chambers", []))
+					var added_ch: int = int(ev.get("escalated_chamber", -1))
+					if added_ch < 0:
+						for slot in new_loaded:
+							if not loaded_before.has(slot):
+								added_ch = slot
+								break
+					toast_requested.emit("MASA KIZIŞTI! +1 MERMİ EKLENDİ", "red", 1.65)
 					_emit_snapshot()
-					await get_tree().create_timer(0.85).timeout
+					var to_insert: Array[int] = []
+					if added_ch >= 0:
+						to_insert.append(added_ch)
+					await _play_cinematic_reload(to_insert, new_loaded, int(game_dict.get("current_chamber", 0)), false, true, gen)
 					if gen != _match_gen:
 						_online_anim_busy = false
 						return
@@ -2881,6 +3141,8 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 
 				_drop_revolver_to_table()
 
+				var spectated_died: bool = (_is_local_spectating and target_idx == _spectate_target_index)
+
 				if is_local_target:
 					_waiting_for_player_spin = false
 					_waiting_for_player_pull = false
@@ -2897,7 +3159,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 					if is_self_shot:
 						toast_requested.emit("%s ELENDİ!" % target_name.to_upper(), "red", 1.55)
 					else:
-						toast_requested.emit("%s, %s'İ VURDU — ELENDİ!" % [actor_name.to_upper(), target_name.to_upper()], "red", 1.65)
+						toast_requested.emit("%s VURDU -> %s ELENDİ!" % [actor_name.to_upper(), target_name.to_upper()], "red", 1.65)
 					var r_id: String = str(ev.get("bot_reaction_id", ""))
 					var r_txt: String = str(ev.get("bot_reaction_text", ""))
 					if not r_id.is_empty() and not r_txt.is_empty():
@@ -2906,20 +3168,60 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 							(react_ch as NoirCharacter).show_emote(r_txt, 2.2)
 
 				_emit_snapshot()
-				await get_tree().create_timer(1.50 if is_local_target else 1.15).timeout
-				if gen != _match_gen:
-					_online_anim_busy = false
-					return
-				if table_camera:
-					if is_local_target:
-						table_camera.reset_death_fall()
-					table_camera.focus_table_overview()
+
 				if is_local_target:
-					spectator_mode_changed.emit(true)
-				await get_tree().create_timer(0.50).timeout
-				if gen != _match_gen:
-					_online_anim_busy = false
-					return
+					# Let 0.9s death fall & eyelid shutter complete to full darkness before switching POV
+					await get_tree().create_timer(1.15).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
+					if not bool(ev.get("match_over", false)) and _alive_count() > 1:
+						_is_local_spectating = true
+						var next_spec: int = _pick_initial_spectate_index(actor_idx)
+						if next_spec >= 0:
+							_focus_spectator_on_index(next_spec, true)
+						spectator_mode_changed.emit(true)
+						await get_tree().create_timer(0.20).timeout
+						if gen != _match_gen:
+							_online_anim_busy = false
+							return
+						eyelids_open_requested.emit(0.50)
+						await get_tree().create_timer(0.45).timeout
+					else:
+						if table_camera:
+							table_camera.reset_death_fall()
+							table_camera.focus_table_overview()
+						eyelids_open_requested.emit(0.35)
+						await get_tree().create_timer(0.40).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
+				elif spectated_died:
+					await get_tree().create_timer(0.85).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
+					if not bool(ev.get("match_over", false)) and _alive_count() > 1:
+						var next_spec2: int = _pick_initial_spectate_index(actor_idx)
+						if next_spec2 >= 0:
+							spectator_blink_requested.emit(func() -> void:
+								_focus_spectator_on_index(next_spec2, true)
+							)
+							await get_tree().create_timer(0.70).timeout
+							if gen != _match_gen:
+								_online_anim_busy = false
+								return
+				else:
+					await get_tree().create_timer(1.15).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
+					if table_camera and not _is_local_spectating:
+						table_camera.focus_table_overview()
+					await get_tree().create_timer(0.45).timeout
+					if gen != _match_gen:
+						_online_anim_busy = false
+						return
 
 				if bool(ev.get("match_over", false)):
 					if OnlineManager.is_host:
@@ -2927,26 +3229,14 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 				elif bool(ev.get("reloaded_for_next_round", false)):
 					var fresh_loaded: Array[int] = _array_to_int_array(game_dict.get("loaded_chambers", []))
 					var next_ch: int = int(ev.get("next_round_initial_chamber", 0))
-					if bar_scene and bar_scene.revolver:
-						bar_scene.revolver.sync_chamber_state(fresh_loaded, 0 if rule_mode == RuleMode.NO_RESPIN_ESCALATING else next_ch)
-					if sound_manager:
-						sound_manager.play_reload()
 					if bar_cards_enabled:
 						_emit_player_cards()
-					toast_requested.emit("TUR %d • YENİ MERMİ & +1 KART" % round_number, "amber", 1.30)
+					toast_requested.emit("TUR %d • YENİ MERMİ & +1 KART" % round_number, "amber", 1.65)
 					_emit_snapshot()
-					await get_tree().create_timer(0.80).timeout
+					await _play_cinematic_reload(fresh_loaded, fresh_loaded, next_ch, true, false, gen)
 					if gen != _match_gen:
 						_online_anim_busy = false
 						return
-					if rule_mode == RuleMode.NO_RESPIN_ESCALATING and bar_scene and bar_scene.revolver:
-						if sound_manager:
-							sound_manager.play_cylinder_spin(1.05)
-						bar_scene.revolver.spin_cylinder(2, next_ch)
-						await bar_scene.revolver.spin_finished
-						if gen != _match_gen:
-							_online_anim_busy = false
-							return
 					if OnlineManager.is_host:
 						await get_tree().create_timer(0.14).timeout
 						if gen == _match_gen and is_match_running:
@@ -2961,6 +3251,7 @@ func _apply_online_game_state(game_dict: Dictionary, gen: int) -> void:
 			is_match_running = false
 			_afk_active = false
 			_attached_bot = null
+			_exit_spectator_pov()
 			_player_can_use_cards = false
 			_exit_target_select_visuals()
 			_clear_optimistic_state()

@@ -9,6 +9,7 @@ const CHAMBER_STEP_RAD: float = TAU / float(CHAMBER_COUNT)
 const CHAMBER_RING_RADIUS: float = 0.0155
 const CYLINDER_RADIUS: float = 0.0285
 const CYLINDER_LENGTH: float = 0.054
+const SOCKET_LOCAL_POS: Vector3 = Vector3(0.0, 0.062, -0.082)
 
 @export var loaded_chambers: Array[int] = [0]
 @export var heroic_scale: float = 1.32
@@ -19,6 +20,7 @@ var is_spinning: bool = false
 var _frame: Node3D
 var _barrel: Node3D
 var _grip: Node3D
+var _crane_pivot: Node3D
 var _cylinder_pivot: Node3D
 var _hammer_pivot: Node3D
 var _trigger_pivot: Node3D
@@ -38,6 +40,8 @@ var _mat_primer: StandardMaterial3D
 var _mat_copper_tip: StandardMaterial3D
 
 var _spin_tween: Tween
+var _crane_tween: Tween
+var _bullet_tweens: Array[Tween] = []
 
 
 func _ready() -> void:
@@ -137,10 +141,16 @@ func _build_revolver_hierarchy() -> void:
 	add_child(_grip)
 	_build_sculpted_grip(_grip)
 
+	_crane_pivot = Node3D.new()
+	_crane_pivot.name = "CranePivot"
+	_crane_pivot.position = Vector3(-0.016, -0.016, -0.010)
+	add_child(_crane_pivot)
+	_add_box(_crane_pivot, "CraneArm", Vector3(0.018, 0.030, 0.010), Vector3(0.008, 0.014, -0.029), Vector3(0.0, 0.0, -28.0), _mat_steel_bright)
+
 	_cylinder_pivot = Node3D.new()
 	_cylinder_pivot.name = "CylinderPivot"
-	_cylinder_pivot.position = Vector3(0.0, 0.012, -0.010)
-	add_child(_cylinder_pivot)
+	_cylinder_pivot.position = Vector3(0.016, 0.028, 0.0)
+	_crane_pivot.add_child(_cylinder_pivot)
 	_build_cylinder(_cylinder_pivot)
 
 	_hammer_pivot = Node3D.new()
@@ -372,6 +382,8 @@ func _build_cylinder(parent: Node3D) -> void:
 		var bullet := Node3D.new()
 		bullet.name = "BrassCartridge_%d" % i
 		chamber_root.add_child(bullet)
+		# Gleaming yellow brass casing body so cartridge visibly slides in during reload
+		_add_cyl(bullet, "BrassCasing", 0.0049, 0.0050, CYLINDER_LENGTH * 0.82, 14, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_brass)
 		# Gleaming yellow brass rim seated cleanly at rear face
 		_add_cyl(bullet, "BrassRim", 0.0057, 0.0057, 0.0016, 18, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.5 + 0.0008), Vector3(90.0, 0.0, 0.0), _mat_brass)
 		# Center primer dot on rear brass face
@@ -536,16 +548,165 @@ func reload_bullets(count: int = 1) -> void:
 
 
 func add_extra_bullet() -> bool:
+	return add_extra_bullet_and_get_chamber() >= 0
+
+
+func add_extra_bullet_and_get_chamber() -> int:
 	var empty_slots: Array[int] = []
 	for i in range(CHAMBER_COUNT):
 		if not loaded_chambers.has(i):
 			empty_slots.append(i)
 	if empty_slots.size() <= 1:
-		return false
+		return -1
 	empty_slots.shuffle()
-	loaded_chambers.append(empty_slots[0])
+	var added_idx: int = empty_slots[0]
+	loaded_chambers.append(added_idx)
 	_refresh_loaded_visuals()
-	return true
+	return added_idx
+
+
+func open_cylinder(duration: float = 0.22) -> void:
+	if not _crane_pivot:
+		return
+	if _crane_tween and _crane_tween.is_valid():
+		_crane_tween.kill()
+	_crane_tween = create_tween()
+	_crane_tween.tween_property(_crane_pivot, "rotation_degrees:z", 92.0, duration) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func close_cylinder(duration: float = 0.16) -> void:
+	if not _crane_pivot:
+		return
+	if _crane_tween and _crane_tween.is_valid():
+		_crane_tween.kill()
+	_crane_tween = create_tween()
+	_crane_tween.tween_property(_crane_pivot, "rotation_degrees:z", 0.0, duration) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+
+
+func reset_cylinder_closed() -> void:
+	if _crane_tween and _crane_tween.is_valid():
+		_crane_tween.kill()
+	for tw in _bullet_tweens:
+		if tw and tw.is_valid():
+			tw.kill()
+	_bullet_tweens.clear()
+	if _crane_pivot:
+		_crane_pivot.rotation_degrees.z = 0.0
+	for b in _bullet_nodes:
+		if b:
+			b.position.z = 0.0
+	_refresh_loaded_visuals()
+
+
+func hide_all_bullets_for_reload() -> void:
+	for tw in _bullet_tweens:
+		if tw and tw.is_valid():
+			tw.kill()
+	_bullet_tweens.clear()
+	for b in _bullet_nodes:
+		if b:
+			b.visible = false
+			b.position.z = 0.0
+
+
+func hide_specific_bullets_for_reload(chambers: Array[int]) -> void:
+	for ch_i in chambers:
+		if ch_i >= 0 and ch_i < _bullet_nodes.size() and _bullet_nodes[ch_i]:
+			_bullet_nodes[ch_i].visible = false
+			_bullet_nodes[ch_i].position.z = 0.0
+
+
+func insert_bullet_visual(chamber_idx: int, duration: float = 0.14) -> void:
+	if chamber_idx < 0 or chamber_idx >= _bullet_nodes.size():
+		return
+	var b: Node3D = _bullet_nodes[chamber_idx]
+	if not b:
+		return
+	b.visible = true
+	b.position.z = 0.062
+	var tw := create_tween()
+	tw.tween_property(b, "position:z", 0.0, duration) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_bullet_tweens.append(tw)
+
+
+func spawn_ejecting_spent_shell(chamber_idx: int, table_top_y: float = 0.82) -> void:
+	if not is_inside_tree():
+		return
+	var container: Node = get_parent()
+	if container == null or not is_instance_valid(container):
+		return
+	var ch_i: int = posmod(chamber_idx, CHAMBER_COUNT)
+	var start_xf: Transform3D = global_transform
+	if _cylinder_pivot:
+		var ch_node := _cylinder_pivot.get_node_or_null("Chamber_%d" % ch_i) as Node3D
+		if ch_node:
+			start_xf = ch_node.global_transform
+	var shell := Node3D.new()
+	shell.name = "SpentShell_%d" % Time.get_ticks_msec()
+	container.add_child(shell)
+	var rear_dir: Vector3 = start_xf.basis.z.normalized()
+	var start_pos: Vector3 = start_xf.origin + rear_dir * (CYLINDER_LENGTH * 0.55)
+	shell.global_position = start_pos
+	shell.global_basis = start_xf.basis.orthonormalized().scaled(Vector3.ONE * heroic_scale)
+
+	_add_cyl(shell, "Casing", 0.0049, 0.0050, CYLINDER_LENGTH * 0.80, 10, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_brass)
+	_add_cyl(shell, "Rim", 0.0057, 0.0057, 0.0018, 10, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.40), Vector3(90.0, 0.0, 0.0), _mat_brass)
+
+	var side_dir: Vector3 = Vector3(rear_dir.x, 0.0, rear_dir.z)
+	if side_dir.length_squared() < 0.001:
+		side_dir = Vector3(1.0, 0.0, 0.2)
+	side_dir = side_dir.normalized()
+	var peak_pos: Vector3 = start_pos + side_dir * 0.08 + Vector3(0.0, 0.02, 0.0)
+	var land_pos: Vector3 = start_pos + side_dir * 0.16
+	land_pos.y = table_top_y + 0.014
+	var bounce_pos: Vector3 = land_pos + side_dir * 0.03 + Vector3(0.0, 0.025, 0.0)
+	var rest_pos: Vector3 = land_pos + side_dir * 0.055
+	rest_pos.y = table_top_y + 0.014
+
+	var rot_tw := shell.create_tween()
+	rot_tw.tween_property(shell, "rotation_degrees", shell.rotation_degrees + Vector3(240.0, 140.0, 310.0), 0.36)
+
+	var tw := shell.create_tween()
+	tw.tween_property(shell, "global_position", peak_pos, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(shell, "global_position", land_pos, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_property(shell, "global_position", bounce_pos, 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(shell, "global_position", rest_pos, 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_interval(0.50)
+	tw.tween_callback(func() -> void:
+		if is_instance_valid(shell):
+			shell.queue_free()
+	)
+
+
+func quick_spin_to_chamber(target_chamber: int, duration: float = 0.42, extra_turns: int = 2) -> void:
+	if not _cylinder_pivot:
+		return
+	if _spin_tween and _spin_tween.is_valid():
+		_spin_tween.kill()
+	_optimistic_spinning = false
+	is_spinning = true
+	spin_started.emit()
+
+	var clamped: int = posmod(target_chamber, CHAMBER_COUNT)
+	var delta_steps: int = (clamped - current_chamber + CHAMBER_COUNT) % CHAMBER_COUNT
+	if delta_steps == 0:
+		delta_steps = CHAMBER_COUNT
+	var total_angle: float = float(extra_turns) * TAU + float(delta_steps) * CHAMBER_STEP_RAD
+	var start_z: float = _cylinder_pivot.rotation.z
+	var end_z: float = start_z - total_angle
+
+	_spin_tween = create_tween()
+	_spin_tween.tween_property(_cylinder_pivot, "rotation:z", end_z, duration) \
+		.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+	_spin_tween.chain().tween_callback(func() -> void:
+		current_chamber = clamped
+		_cylinder_pivot.rotation.z = fposmod(_cylinder_pivot.rotation.z, TAU)
+		is_spinning = false
+		spin_finished.emit(current_chamber, loaded_chambers.has(current_chamber))
+	)
 
 
 func get_loaded_count() -> int:

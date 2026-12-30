@@ -21,6 +21,10 @@ var _wav_heartbeat: AudioStreamWAV
 var _wav_card: AudioStreamWAV
 var _wav_ambience: AudioStreamWAV
 var _wav_death_shock: AudioStreamWAV
+var _wav_cylinder_open: AudioStreamWAV
+var _wav_shell_drop: AudioStreamWAV
+var _wav_bullet_insert: AudioStreamWAV
+var _wav_cylinder_close: AudioStreamWAV
 
 
 func _ready() -> void:
@@ -120,6 +124,22 @@ func play_death_shock() -> void:
 	_play_stream(_wav_death_shock, 1.5, 1.0)
 
 
+func play_cylinder_open() -> void:
+	_play_stream(_wav_cylinder_open, -3.5, randf_range(0.97, 1.03))
+
+
+func play_shell_drop() -> void:
+	_play_stream(_wav_shell_drop, -4.5, randf_range(0.95, 1.06))
+
+
+func play_bullet_insert(pitch_scale: float = 1.0) -> void:
+	_play_stream(_wav_bullet_insert, -2.5, pitch_scale)
+
+
+func play_cylinder_close() -> void:
+	_play_stream(_wav_cylinder_close, -1.5, 1.0)
+
+
 func start_heartbeat() -> void:
 	if is_muted:
 		return
@@ -174,6 +194,10 @@ func _generate_all_streams() -> void:
 	_wav_card = _synth_card_snap()
 	_wav_ambience = _synth_bar_ambience()
 	_wav_death_shock = _synth_death_shock()
+	_wav_cylinder_open = _synth_cylinder_open()
+	_wav_shell_drop = _synth_shell_drop()
+	_wav_bullet_insert = _synth_bullet_insert()
+	_wav_cylinder_close = _synth_cylinder_close()
 
 
 func _synth_metal_tick() -> AudioStreamWAV:
@@ -334,3 +358,69 @@ func _synth_death_shock() -> AudioStreamWAV:
 		buf[i] = tanh((sub_boom + muffle_noise + ring) * 1.25)
 	return _make_wav(buf)
 
+
+func _synth_cylinder_open() -> AudioStreamWAV:
+	# Crisp latch release + metallic crane swing click (0.08s)
+	var count: int = int(SAMPLE_RATE * 0.08)
+	var buf := PackedFloat32Array()
+	buf.resize(count)
+	for i in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env1: float = exp(-t * 140.0)
+		var s: float = (sin(TAU * 2250.0 * t) * 0.45 + randf_range(-0.6, 0.6) * 0.45) * env1 * 0.8
+		if t >= 0.032:
+			var t2: float = t - 0.032
+			var env2: float = exp(-t2 * 95.0)
+			s += (sin(TAU * 1580.0 * t2) * 0.5 + sin(TAU * 3120.0 * t2) * 0.25) * env2 * 0.7
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+
+func _synth_shell_drop() -> AudioStreamWAV:
+	# Resonant brass casing double-bounce metallic clink (0.22s)
+	var count: int = int(SAMPLE_RATE * 0.22)
+	var buf := PackedFloat32Array()
+	buf.resize(count)
+	for i in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var s: float = 0.0
+		var env1: float = exp(-t * 48.0)
+		s += (sin(TAU * 3800.0 * t) * 0.45 + sin(TAU * 5400.0 * t) * 0.35 + sin(TAU * 7100.0 * t) * 0.20) * env1 * 0.65
+		if t >= 0.095:
+			var t2: float = t - 0.095
+			var env2: float = exp(-t2 * 62.0)
+			s += (sin(TAU * 3920.0 * t2) * 0.45 + sin(TAU * 5560.0 * t2) * 0.32 + sin(TAU * 7250.0 * t2) * 0.18) * env2 * 0.42
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+
+func _synth_bullet_insert() -> AudioStreamWAV:
+	# Tight crisp metallic "tık" cartridge seat (0.09s)
+	var count: int = int(SAMPLE_RATE * 0.09)
+	var buf := PackedFloat32Array()
+	buf.resize(count)
+	for i in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env_slide: float = exp(-t * 58.0)
+		var s: float = (sin(TAU * 1720.0 * t) * 0.38 + sin(TAU * 3420.0 * t) * 0.28) * env_slide * 0.45
+		if t >= 0.025:
+			var t2: float = t - 0.025
+			var env_click: float = exp(-t2 * 135.0)
+			s += (sin(TAU * 2450.0 * t2) * 0.55 + randf_range(-0.5, 0.5) * 0.4) * env_click * 0.85
+		buf[i] = clampf(s, -1.0, 1.0)
+	return _make_wav(buf)
+
+
+func _synth_cylinder_close() -> AudioStreamWAV:
+	# Heavy steel "KLAK" cylinder lock snap (0.14s)
+	var count: int = int(SAMPLE_RATE * 0.14)
+	var buf := PackedFloat32Array()
+	buf.resize(count)
+	for i in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env_body: float = exp(-t * 68.0)
+		var env_snap: float = exp(-t * 145.0)
+		var body: float = (sin(TAU * 310.0 * t) * 0.55 + sin(TAU * 920.0 * t) * 0.40) * env_body
+		var snap: float = (randf_range(-1.0, 1.0) * 0.55 + sin(TAU * 2180.0 * t) * 0.45) * env_snap
+		buf[i] = clampf(tanh((body * 0.85 + snap * 0.90) * 1.2), -1.0, 1.0)
+	return _make_wav(buf)

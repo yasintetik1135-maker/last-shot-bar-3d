@@ -1,8 +1,8 @@
 extends Camera3D
 class_name TableCamera
 
-@export var table_eye_position: Vector3 = Vector3(0.0, 1.44, 1.18)
-@export var table_look_target: Vector3 = Vector3(0.0, 1.00, -0.25)
+@export var table_eye_position: Vector3 = Vector3(0.0, 1.46, 1.18)
+@export var table_look_target: Vector3 = Vector3(0.0, 1.14, -0.32)
 @export var look_sensitivity: float = 0.22
 @export var smoothing_speed: float = 8.5
 
@@ -62,10 +62,10 @@ func focus_menu_orbit() -> void:
 
 func focus_character_preview() -> void:
 	reset_death_fall()
-	# Frames the right side of the viewport cleanly on the rotating 3D preview figure
+	# Frames the right-side seated preview character on Seat_1 cleanly next to the left menu panel
 	_orbit_mode = false
-	_base_pos = Vector3(-0.34, 1.44, 1.56)
-	_base_look_target = Vector3(-0.08, 1.18, 0.06)
+	_base_pos = Vector3(-0.95, 1.46, 0.82)
+	_base_look_target = Vector3(0.58, 1.14, 0.06)
 	_target_fov = 48.0
 	_allow_drag_look = false
 	_drag_yaw_deg = 0.0
@@ -87,16 +87,16 @@ func focus_table_overview() -> void:
 	_orbit_mode = false
 	_base_pos = table_eye_position
 	_base_look_target = table_look_target
-	_target_fov = 58.0
+	_target_fov = 60.0
 	_allow_drag_look = true
 	_tension_target = 0.0
 
 
 func focus_player_turn() -> void:
 	_orbit_mode = false
-	_base_pos = Vector3(0.0, 1.43, 1.16)
-	_base_look_target = Vector3(0.0, 1.16, 0.05)
-	_target_fov = 55.0
+	_base_pos = Vector3(0.0, 1.44, 1.16)
+	_base_look_target = Vector3(0.0, 1.22, -0.22)
+	_target_fov = 58.0
 	_allow_drag_look = true
 	_drag_yaw_deg = 0.0
 	_drag_pitch_deg = 0.0
@@ -127,6 +127,28 @@ func focus_aim_target(target_head_world_pos: Vector3) -> void:
 	_drag_pitch_deg = 0.0
 
 
+func focus_spectator_pov(eye_world_pos: Vector3, look_world_target: Vector3, snap_instant: bool = false) -> void:
+	reset_death_fall()
+	_orbit_mode = false
+	_base_pos = eye_world_pos
+	_base_look_target = look_world_target
+	_target_fov = 58.0
+	_allow_drag_look = true
+	_tension_target = 0.0
+	_drag_yaw_deg = 0.0
+	_drag_pitch_deg = 0.0
+	if snap_instant:
+		_current_drag_yaw = 0.0
+		_current_drag_pitch = 0.0
+		fov = _target_fov
+		if eye_world_pos.distance_squared_to(look_world_target) > 0.01:
+			global_transform = Transform3D(Basis(), eye_world_pos).looking_at(look_world_target, Vector3.UP)
+
+
+func set_spectator_look_target(look_world_target: Vector3) -> void:
+	_base_look_target = look_world_target
+
+
 func play_fps_death_fall() -> void:
 	if _death_tween and _death_tween.is_valid():
 		_death_tween.kill()
@@ -144,13 +166,13 @@ func play_fps_death_fall() -> void:
 	var target_roll: float = fall_side * randf_range(68.0, 78.0)
 
 	_death_tween = create_tween()
-	# Initial violent jolt backward, then heavy slump onto the table surface
+	# Initial violent jolt backward, then heavy slump onto the table surface (~0.9s)
 	_death_tween.set_parallel(true)
-	_death_tween.tween_property(self, "_death_pos_offset", Vector3(fall_side * 0.18, -0.52, -0.26), 1.18) \
+	_death_tween.tween_property(self, "_death_pos_offset", Vector3(fall_side * 0.18, -0.52, -0.26), 0.90) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	_death_tween.tween_property(self, "_death_roll_deg", target_roll, 1.18) \
+	_death_tween.tween_property(self, "_death_roll_deg", target_roll, 0.90) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	_death_tween.tween_property(self, "_death_pitch_deg", -18.0, 1.18) \
+	_death_tween.tween_property(self, "_death_pitch_deg", -18.0, 0.90) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	_death_tween.chain().tween_callback(func() -> void:
 		trigger_shake(0.18, 0.035)

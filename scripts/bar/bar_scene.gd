@@ -15,10 +15,11 @@ var bot_characters: Array[NoirCharacter] = []
 var _seat_nodes: Array[Node3D] = []
 var _seat_characters: Dictionary = {}
 var _is_offline_layout: bool = true
-var _preview_pivot: Node3D
 var _preview_char: NoirCharacter
 var _preview_key: String = ""
 
+var _table_root: Node3D
+var _revolver_socket_tween: Tween
 var _lamp_pivot: Node3D
 var _spot_light: SpotLight3D
 var _world_env: WorldEnvironment
@@ -70,9 +71,6 @@ func _process(delta: float) -> void:
 		_neon_light.light_energy = 1.45 * flicker
 		if _neon_label:
 			_neon_label.modulate = Color(1.0, 0.34, 0.22, 1.0) * (0.88 + 0.12 * flicker)
-
-	if _preview_pivot and _preview_pivot.visible:
-		_preview_pivot.rotation.y += delta * 0.68
 
 
 func _make_wood_tex(base_a: Color, base_b: Color, freq: float) -> NoiseTexture2D:
@@ -329,6 +327,7 @@ func _build_center_table_and_props() -> void:
 	var table_root := Node3D.new()
 	table_root.name = "RoundGameTable"
 	add_child(table_root)
+	_table_root = table_root
 
 	_add_cyl(table_root, "TableTopWood", TABLE_RADIUS, TABLE_RADIUS * 0.98, 0.065, 40, Vector3(0.0, TABLE_TOP_Y - 0.0325, 0.0), Vector3.ZERO, _mat_dark_wood, true)
 	_add_cyl(table_root, "BrassInlayRing", 0.74, 0.74, 0.004, 40, Vector3(0.0, TABLE_TOP_Y + 0.001, 0.0), Vector3.ZERO, _mat_brass, false)
@@ -354,14 +353,14 @@ func _build_center_table_and_props() -> void:
 	# Anchor: Player 1st-person holding revolver cleanly in lower-right foreground
 	_player_gun_hold = Node3D.new()
 	_player_gun_hold.name = "PlayerGunHoldAnchor"
-	_player_gun_hold.position = Vector3(0.16, 1.17, 0.78)
+	_player_gun_hold.position = Vector3(0.17, 1.21, 0.76)
 	_player_gun_hold.rotation_degrees = Vector3(12.0, 22.0, -6.0)
 	table_root.add_child(_player_gun_hold)
 
 	# Anchor: Player aiming gracefully from lower-right edge toward temple (never blocks center view!)
 	_player_gun_aim = Node3D.new()
 	_player_gun_aim.name = "PlayerGunAimAnchor"
-	_player_gun_aim.position = Vector3(0.28, 1.21, 0.90)
+	_player_gun_aim.position = Vector3(0.28, 1.26, 0.88)
 	_player_gun_aim.rotation_degrees = Vector3(20.0, 46.0, -16.0)
 	table_root.add_child(_player_gun_aim)
 
@@ -576,23 +575,14 @@ func _build_six_stools_and_three_bots() -> void:
 		rim_fill.position = rim_positions[idx]
 		seating_root.add_child(rim_fill)
 
-	# Live rotating 3D preview anchor on the bar table for Main Menu Character Customization
-	_preview_pivot = Node3D.new()
-	_preview_pivot.name = "CharacterPreviewPivot"
-	_preview_pivot.position = Vector3(0.28, TABLE_TOP_Y + 0.012, 0.06)
-	_preview_pivot.visible = false
-	add_child(_preview_pivot)
-
-
 func show_character_preview(hat_style: int, glasses_on: bool, coat_tone: int, disp_name: String = "") -> void:
-	if not _preview_pivot:
+	if _seat_nodes.size() <= 1:
 		return
 	var h: int = clampi(hat_style, 0, 3)
 	var c: int = clampi(coat_tone, 0, NoirCharacter.COAT_TONES.size() - 1)
 	var key: String = "%d_%d_%d" % [h, int(glasses_on), c]
 	if revolver:
-		revolver.visible = false
-	_preview_pivot.visible = true
+		revolver.visible = true
 
 	if _preview_char != null and is_instance_valid(_preview_char) and _preview_key == key:
 		if not disp_name.is_empty():
@@ -600,6 +590,8 @@ func show_character_preview(hat_style: int, glasses_on: bool, coat_tone: int, di
 		return
 
 	if _preview_char != null and is_instance_valid(_preview_char):
+		if revolver != null and is_instance_valid(revolver) and _preview_char.is_ancestor_of(revolver):
+			detach_revolver_to_table_parent()
 		_preview_char.queue_free()
 		_preview_char = null
 
@@ -612,19 +604,20 @@ func show_character_preview(hat_style: int, glasses_on: bool, coat_tone: int, di
 	inst.coat_color = palette["coat"] as Color
 	inst.accent_color = palette["accent"] as Color
 	inst.show_name_tag = not disp_name.is_empty()
-	# Scale neatly as a tabletop bust figurine rotating under the ceiling tungsten lamp
-	inst.scale = Vector3.ONE * 0.54
-	inst.position = Vector3(0.0, -0.32, 0.0)
-	inst.rotation.y = PI
-	_preview_pivot.add_child(inst)
+	# Seated properly on the right-side empty wooden stool (Seat_1), hands resting cleanly on table edge
+	inst.scale = Vector3.ONE
+	inst.position = Vector3.ZERO
+	inst.rotation = Vector3.ZERO
+	_seat_nodes[1].add_child(inst)
+	inst.set_arm_pose(NoirCharacter.ArmPose.REST, 0.0)
 	_preview_char = inst
 	_preview_key = key
 
 
 func hide_character_preview() -> void:
-	if _preview_pivot:
-		_preview_pivot.visible = false
 	if _preview_char != null and is_instance_valid(_preview_char):
+		if revolver != null and is_instance_valid(revolver) and _preview_char.is_ancestor_of(revolver):
+			detach_revolver_to_table_parent()
 		_preview_char.queue_free()
 		_preview_char = null
 	_preview_key = ""
@@ -653,6 +646,8 @@ func clear_all_characters() -> void:
 		var entry: Dictionary = _seat_characters[seat_key]
 		var ch: Variant = entry.get("node", null)
 		if ch != null and is_instance_valid(ch):
+			if revolver != null and is_instance_valid(revolver) and (ch as Node).is_ancestor_of(revolver):
+				detach_revolver_to_table_parent()
 			(ch as Node).queue_free()
 	_seat_characters.clear()
 	bot_characters.clear()
@@ -703,6 +698,8 @@ func sync_remote_characters(specs: Array[Dictionary]) -> Dictionary:
 		if not desired_by_seat.has(seat_idx):
 			var old_ch: Variant = entry.get("node", null)
 			if old_ch != null and is_instance_valid(old_ch):
+				if revolver != null and is_instance_valid(revolver) and (old_ch as Node).is_ancestor_of(revolver):
+					detach_revolver_to_table_parent()
 				(old_ch as Node).queue_free()
 			_seat_characters.erase(seat_key)
 		else:
@@ -716,6 +713,8 @@ func sync_remote_characters(specs: Array[Dictionary]) -> Dictionary:
 			if str(entry.get("player_id", "")) != pid or str(entry.get("appearance_key", "")) != app_key:
 				var old_ch2: Variant = entry.get("node", null)
 				if old_ch2 != null and is_instance_valid(old_ch2):
+					if revolver != null and is_instance_valid(revolver) and (old_ch2 as Node).is_ancestor_of(revolver):
+						detach_revolver_to_table_parent()
 					(old_ch2 as Node).queue_free()
 				_seat_characters.erase(seat_key)
 
@@ -957,3 +956,41 @@ func get_player_aim_at_target_transform(target_world_pos: Vector3) -> Transform3
 	if gun_origin.distance_squared_to(target_world_pos) > 0.01:
 		xf = xf.looking_at(target_world_pos, Vector3.UP)
 	return xf
+
+
+func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.28) -> void:
+	if not revolver or not is_instance_valid(revolver) or not character or not is_instance_valid(character):
+		return
+	var sock: Node3D = character.get_weapon_socket()
+	if not sock:
+		return
+	if _revolver_socket_tween and _revolver_socket_tween.is_valid():
+		_revolver_socket_tween.kill()
+	if revolver.get_parent() != sock:
+		revolver.reparent(sock, true)
+	var target_local := Transform3D(Basis().scaled(Vector3.ONE * revolver.heroic_scale), Revolver3D.SOCKET_LOCAL_POS)
+	if duration <= 0.01:
+		revolver.transform = target_local
+		return
+	var start_local: Transform3D = revolver.transform
+	_revolver_socket_tween = create_tween()
+	_revolver_socket_tween.tween_method(func(weight: float) -> void:
+		if is_instance_valid(revolver):
+			revolver.transform = start_local.interpolate_with(target_local, weight)
+	, 0.0, 1.0, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+
+
+func detach_revolver_to_table_parent() -> void:
+	if _revolver_socket_tween and _revolver_socket_tween.is_valid():
+		_revolver_socket_tween.kill()
+	if revolver != null and is_instance_valid(revolver) and _table_root != null and is_instance_valid(_table_root):
+		if revolver.get_parent() != _table_root:
+			revolver.reparent(_table_root, true)
+
+
+func get_reload_showcase_transform(viewer_world_pos: Vector3) -> Transform3D:
+	var origin := Vector3(0.0, TABLE_TOP_Y + 0.25, 0.0)
+	var yaw: float = atan2(viewer_world_pos.x, viewer_world_pos.z) + deg_to_rad(138.0)
+	var basis := Basis.from_euler(Vector3(deg_to_rad(-10.0), yaw, deg_to_rad(6.0)))
+	return Transform3D(basis, origin)
+

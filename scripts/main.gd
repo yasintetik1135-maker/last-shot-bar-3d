@@ -25,6 +25,7 @@ func _ready() -> void:
 	match_controller.player_controls_changed.connect(main_hud.set_player_controls)
 	match_controller.player_cards_updated.connect(main_hud.update_player_cards)
 	match_controller.toast_requested.connect(main_hud.show_toast)
+	match_controller.clear_toast_requested.connect(main_hud.clear_toast)
 	match_controller.spectator_mode_changed.connect(main_hud.set_spectator_mode)
 	match_controller.tension_vignette_changed.connect(main_hud.set_tension_vignette)
 	match_controller.player_hit_flash_requested.connect(main_hud.play_crimson_hit_flash)
@@ -35,7 +36,7 @@ func _ready() -> void:
 	main_hud.spin_pressed.connect(match_controller.request_player_spin)
 	main_hud.pull_trigger_pressed.connect(match_controller.request_player_pull)
 	main_hud.card_used.connect(match_controller.request_player_use_card)
-	main_hud.emote_selected.connect(match_controller.trigger_player_emote)
+	main_hud.emote_selected.connect(main_hud.show_player_emote_2d)
 	main_hud.mute_toggled.connect(_on_mute_toggled)
 	main_hud.restart_requested.connect(_on_restart_requested)
 

@@ -44,6 +44,9 @@ var _spin_btn: Button
 var _pull_btn: Button
 var _emote_btn: Button
 var _emote_popup: PanelContainer
+var _player_emote_bubble: PanelContainer
+var _player_emote_label: Label
+var _player_emote_tween: Tween
 var _spectator_restart_btn: Button
 
 var _overlay_backdrop: CenterContainer
@@ -344,6 +347,20 @@ func _build_ui() -> void:
 	right_bottom_vbox.size_flags_vertical = Control.SIZE_SHRINK_END
 	right_bottom_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bottom_bar.add_child(right_bottom_vbox)
+
+	# Compact 2D HUD speech bubble for the local player's emotes (never blocks 3D center view!)
+	_player_emote_bubble = PanelContainer.new()
+	_player_emote_bubble.add_theme_stylebox_override("panel", _make_style(Color(0.08, 0.065, 0.055, 0.88), Color(0.92, 0.72, 0.34, 0.78), 12, 14, 7))
+	_player_emote_bubble.visible = false
+	_player_emote_bubble.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_player_emote_bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right_bottom_vbox.add_child(_player_emote_bubble)
+
+	_player_emote_label = Label.new()
+	_player_emote_label.text = ""
+	_player_emote_label.add_theme_font_size_override("font_size", 15)
+	_player_emote_label.add_theme_color_override("font_color", Color(1.0, 0.93, 0.78))
+	_player_emote_bubble.add_child(_player_emote_label)
 
 	_emote_popup = PanelContainer.new()
 	_emote_popup.add_theme_stylebox_override("panel", _make_style(Color(0.08, 0.065, 0.06, 0.94), Color(0.84, 0.64, 0.30, 0.70), 12, 8, 8))
@@ -747,4 +764,28 @@ func show_toast(text: String, accent: String = "amber", duration: float = 1.4) -
 	_toast_tween.tween_property(_toast_panel, "modulate:a", 0.0, 0.22)
 	_toast_tween.tween_callback(func() -> void:
 		_toast_panel.visible = false
+	)
+
+
+func clear_toast() -> void:
+	if _toast_tween and _toast_tween.is_valid():
+		_toast_tween.kill()
+	if _toast_panel:
+		_toast_panel.visible = false
+
+
+func show_player_emote_2d(text: String, duration: float = 2.0) -> void:
+	if not _player_emote_bubble or not _player_emote_label:
+		return
+	_player_emote_label.text = "Sen: \"%s\"" % text
+	_player_emote_bubble.visible = true
+	_player_emote_bubble.modulate.a = 0.0
+	if _player_emote_tween and _player_emote_tween.is_valid():
+		_player_emote_tween.kill()
+	_player_emote_tween = create_tween()
+	_player_emote_tween.tween_property(_player_emote_bubble, "modulate:a", 1.0, 0.14)
+	_player_emote_tween.tween_interval(maxf(0.5, duration - 0.36))
+	_player_emote_tween.tween_property(_player_emote_bubble, "modulate:a", 0.0, 0.22)
+	_player_emote_tween.tween_callback(func() -> void:
+		_player_emote_bubble.visible = false
 	)

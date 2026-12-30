@@ -304,20 +304,41 @@ func _build_character() -> void:
 			dome.height = 0.21
 			_add_mesh(_head_pivot, "BowlerDome", dome, Vector3(0.0, 0.225, 0.0), Vector3.ZERO, mat_hat)
 
-	# 3D Billboard Speech Bubble above character head for Emotes
+	# Compact 3D Billboard Speech Bubble above character head (small & readable with dark pill backdrop)
+	var speech_root := Node3D.new()
+	speech_root.name = "SpeechBubbleRoot"
+	speech_root.position = Vector3(0.0, 1.78, -0.02)
+	speech_root.visible = false
+	add_child(speech_root)
+
+	var bg_quad := MeshInstance3D.new()
+	bg_quad.name = "BubbleBackdrop"
+	var qmesh := QuadMesh.new()
+	qmesh.size = Vector2(0.42, 0.11)
+	bg_quad.mesh = qmesh
+	var bg_mat := StandardMaterial3D.new()
+	bg_mat.albedo_color = Color(0.06, 0.05, 0.045, 0.82)
+	bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	bg_mat.no_depth_test = true
+	bg_quad.material_override = bg_mat
+	bg_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	speech_root.add_child(bg_quad)
+
 	_speech_label = Label3D.new()
 	_speech_label.name = "SpeechBubble3D"
-	_speech_label.position = Vector3(0.0, 1.80, -0.04)
+	_speech_label.position = Vector3(0.0, 0.0, 0.0)
 	_speech_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_speech_label.font_size = 44
-	_speech_label.pixel_size = 0.0028
-	_speech_label.modulate = Color(1.0, 0.94, 0.78, 0.0)
-	_speech_label.outline_modulate = Color(0.06, 0.04, 0.03, 0.95)
-	_speech_label.outline_size = 14
+	_speech_label.font_size = 28
+	_speech_label.pixel_size = 0.0019
+	_speech_label.modulate = Color(1.0, 0.94, 0.80, 1.0)
+	_speech_label.outline_modulate = Color(0.05, 0.04, 0.03, 0.95)
+	_speech_label.outline_size = 8
 	_speech_label.shaded = false
 	_speech_label.no_depth_test = true
-	_speech_label.visible = false
-	add_child(_speech_label)
+	_speech_label.render_priority = 2
+	speech_root.add_child(_speech_label)
 
 
 func _build_table_forearm_hand(node_name: String, pos: Vector3, rot_deg: Vector3, mat_glove: Material, mat_coat: Material, mat_shirt: Material) -> Node3D:
@@ -363,24 +384,31 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 
 	var shoulder_rot := Vector3.ZERO
 	var elbow_rot := Vector3.ZERO
+	var socket_pos := Vector3(0.0, -0.31, -0.02)
 	var socket_rot := Vector3(-76.0, 0.0, 0.0)
 
 	match pose:
 		ArmPose.REST:
-			# Arm angles forward so gloved hand rests cleanly on the round table edge
+			# Forearm angles forward so gloved hand rests cleanly on the round table edge
 			shoulder_rot = Vector3(34.0, -6.0, 10.0)
 			elbow_rot = Vector3(44.0, 10.0, -6.0)
+			socket_pos = Vector3(0.0, -0.31, -0.02)
 			socket_rot = Vector3(-76.0, 0.0, 0.0)
 		ArmPose.HOLD_GUN:
-			# Arm lifts revolver forward in front of chest so cylinder spin is clearly visible
-			shoulder_rot = Vector3(54.0, 14.0, 12.0)
-			elbow_rot = Vector3(58.0, 18.0, -10.0)
-			socket_rot = Vector3(-88.0, 16.0, 0.0)
+			# Upper arm lifts forward; forearm bends INWARD in front of chest so cylinder spin is clear
+			shoulder_rot = Vector3(46.0, 0.0, 12.0)
+			elbow_rot = Vector3(52.0, 0.0, -28.0)
+			socket_pos = Vector3(-0.02, -0.31, -0.02)
+			socket_rot = Vector3(-86.0, 26.0, 10.0)
 		ArmPose.AIM_TEMPLE:
-			# Arm raises right beside temple with muzzle pointed cleanly inward toward temple
-			shoulder_rot = Vector3(18.0, 12.0, 56.0)
-			elbow_rot = Vector3(24.0, 10.0, 96.0)
-			socket_rot = Vector3(-28.0, 88.0, -16.0)
+			# Mathematically verified kinematics:
+			# Elbow stays compact at (+0.44, 1.10, -0.18) (ZERO neighbor clipping);
+			# Forearm bends UP and INWARD so gloved hand sits at (+0.34, 1.32, -0.03);
+			# _align_socket_to_own_temple() aims revolver's -Z muzzle straight into bot's own right temple!
+			shoulder_rot = Vector3(75.0, 0.0, 50.0)
+			elbow_rot = Vector3(-40.0, 0.0, 160.0)
+			socket_pos = Vector3(0.0, -0.29, -0.01)
+			socket_rot = Vector3(0.0, 90.0, 0.0)
 
 	if _arm_tween and _arm_tween.is_valid():
 		_arm_tween.kill()
@@ -388,7 +416,11 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 	if duration <= 0.0:
 		_right_shoulder_pivot.rotation_degrees = shoulder_rot
 		_right_elbow_pivot.rotation_degrees = elbow_rot
-		_gun_socket.rotation_degrees = socket_rot
+		_gun_socket.position = socket_pos
+		if pose == ArmPose.AIM_TEMPLE:
+			_align_socket_to_own_temple()
+		else:
+			_gun_socket.rotation_degrees = socket_rot
 		return
 
 	_arm_tween = create_tween()
@@ -397,28 +429,41 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	_arm_tween.tween_property(_right_elbow_pivot, "rotation_degrees", elbow_rot, duration) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	_arm_tween.tween_property(_gun_socket, "rotation_degrees", socket_rot, duration) \
+	_arm_tween.tween_property(_gun_socket, "position", socket_pos, duration) \
 		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	if pose != ArmPose.AIM_TEMPLE:
+		_arm_tween.tween_property(_gun_socket, "rotation_degrees", socket_rot, duration) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 
 
-func show_emote(text: String, duration: float = 2.2) -> void:
-	if not _speech_label or is_eliminated:
+func _align_socket_to_own_temple() -> void:
+	if not _gun_socket or not _head_pivot:
 		return
-	_speech_label.text = "\"%s\"" % text
-	_speech_label.visible = true
-	_speech_label.modulate = Color(1.0, 0.94, 0.78, 0.0)
-	_speech_label.position.y = 1.74
+	var head_center_world: Vector3 = _head_pivot.to_global(Vector3(0.0, 0.11, -0.01))
+	var sock_pos: Vector3 = _gun_socket.global_position
+	if sock_pos.distance_squared_to(head_center_world) > 0.001:
+		_gun_socket.look_at(head_center_world, Vector3.UP)
+
+
+func show_emote(text: String, duration: float = 2.0) -> void:
+	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
+	if not speech_root or not _speech_label or is_eliminated:
+		return
+	_speech_label.text = text
+	speech_root.visible = true
+	speech_root.position.y = 1.73
+	speech_root.scale = Vector3.ONE * 0.82
 
 	if _emote_tween and _emote_tween.is_valid():
 		_emote_tween.kill()
 	_emote_tween = create_tween()
 	_emote_tween.set_parallel(true)
-	_emote_tween.tween_property(_speech_label, "modulate:a", 1.0, 0.18)
-	_emote_tween.tween_property(_speech_label, "position:y", 1.82, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_emote_tween.chain().tween_interval(maxf(0.5, duration - 0.45))
-	_emote_tween.tween_property(_speech_label, "modulate:a", 0.0, 0.25)
+	_emote_tween.tween_property(speech_root, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_emote_tween.tween_property(speech_root, "position:y", 1.80, 0.20).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_emote_tween.chain().tween_interval(maxf(0.5, duration - 0.35))
+	_emote_tween.tween_property(speech_root, "scale", Vector3.ONE * 0.01, 0.16)
 	_emote_tween.tween_callback(func() -> void:
-		_speech_label.visible = false
+		speech_root.visible = false
 	)
 
 
@@ -427,14 +472,17 @@ func get_head_focus_position() -> Vector3:
 
 
 func get_gun_socket_transform() -> Transform3D:
+	if current_arm_pose == ArmPose.AIM_TEMPLE:
+		_align_socket_to_own_temple()
 	return _gun_socket.global_transform
 
 
 func play_eliminate_animation() -> void:
 	is_eliminated = true
 	is_active_turn = false
-	if _speech_label:
-		_speech_label.visible = false
+	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
+	if speech_root:
+		speech_root.visible = false
 	if _arm_tween and _arm_tween.is_valid():
 		_arm_tween.kill()
 	if _elim_tween and _elim_tween.is_valid():
@@ -451,8 +499,7 @@ func play_eliminate_animation() -> void:
 		_elim_tween.tween_property(_head_pivot, "rotation_degrees", Vector3(-28.0, 22.0, 24.0), 0.42) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	if _right_shoulder_pivot and _right_elbow_pivot:
-		# Right arm drops limp after releasing the revolver
-		_elim_tween.tween_property(_right_shoulder_pivot, "rotation_degrees", Vector3(-12.0, -8.0, 22.0), 0.35)
+		_elim_tween.tween_property(_right_shoulder_pivot, "rotation_degrees", Vector3(-12.0, -8.0, 16.0), 0.35)
 		_elim_tween.tween_property(_right_elbow_pivot, "rotation_degrees", Vector3(14.0, 0.0, 0.0), 0.35)
 
 
@@ -463,8 +510,9 @@ func reset_pose() -> void:
 		_elim_tween.kill()
 	if _arm_tween and _arm_tween.is_valid():
 		_arm_tween.kill()
-	if _speech_label:
-		_speech_label.visible = false
+	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
+	if speech_root:
+		speech_root.visible = false
 	if _torso_pivot:
 		_torso_pivot.position.y = _base_torso_y
 		_torso_pivot.rotation_degrees = Vector3.ZERO

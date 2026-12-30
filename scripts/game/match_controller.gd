@@ -16,6 +16,7 @@ signal match_state_updated(snapshot: Dictionary)
 signal player_controls_changed(can_spin: bool, can_pull: bool, show_spin: bool)
 signal player_cards_updated(cards: Array, can_use_cards: bool)
 signal toast_requested(text: String, accent: String, duration: float)
+signal clear_toast_requested
 signal spectator_mode_changed(is_spectating: bool)
 signal tension_vignette_changed(active: bool)
 signal player_hit_flash_requested
@@ -580,24 +581,27 @@ func _resolve_trigger_pull(actor: Dictionary, gen: int) -> void:
 		_emit_snapshot()
 
 		if not actor["is_bot"]:
-			toast_requested.emit("BOŞ! KURTULDUN", "green", 1.30)
+			toast_requested.emit("BOŞ! KURTULDUN", "green", 0.90)
 		else:
-			toast_requested.emit("BOŞ! %s KURTULDU" % str(actor["name"]).to_upper(), "green", 1.20)
+			toast_requested.emit("BOŞ! %s KURTULDU" % str(actor["name"]).to_upper(), "green", 0.85)
 			if int(actor["dry_fires"]) >= 2 and randf() < 0.45 and actor["character"]:
 				(actor["character"] as NoirCharacter).show_emote(BOT_SURVIVE_REACTIONS.pick_random(), 1.9)
 
-		await get_tree().create_timer(0.62).timeout
+		await get_tree().create_timer(0.68).timeout
 		if gen != _match_gen:
 			return
 
 		# Return bot arm cleanly to table rest & place revolver on table
 		if actor["character"]:
-			(actor["character"] as NoirCharacter).set_arm_pose(NoirCharacter.ArmPose.REST, 0.36)
-		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.36)
+			(actor["character"] as NoirCharacter).set_arm_pose(NoirCharacter.ArmPose.REST, 0.34)
+		_move_revolver_to(bar_scene.get_table_gun_transform(), 0.34)
 
-		await get_tree().create_timer(0.42).timeout
+		await get_tree().create_timer(0.38).timeout
 		if gen != _match_gen:
 			return
+
+		# Clear previous turn's dry-fire toast cleanly BEFORE next player's turn starts!
+		clear_toast_requested.emit()
 
 		# Escalating Table rule: every 6 dry fires, add +1 live bullet!
 		if escalating_table and dry_fires_since_escalation >= 6:

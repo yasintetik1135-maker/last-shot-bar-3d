@@ -59,20 +59,20 @@ func _create_materials() -> void:
 	metal_tex.as_normal_map = true
 	metal_tex.bump_strength = 1.1
 
-	# Smoked gunmetal steel (reads clearly under warm tungsten spotlight instead of pitch black)
+	# Rich satin gunmetal steel (roughness 0.45 prevents harsh white specular blowout on barrel)
 	_mat_gunmetal = StandardMaterial3D.new()
-	_mat_gunmetal.albedo_color = Color(0.38, 0.41, 0.46)
-	_mat_gunmetal.metallic = 0.85
-	_mat_gunmetal.roughness = 0.35
+	_mat_gunmetal.albedo_color = Color(0.30, 0.33, 0.38)
+	_mat_gunmetal.metallic = 0.82
+	_mat_gunmetal.roughness = 0.46
 	_mat_gunmetal.normal_enabled = true
 	_mat_gunmetal.normal_texture = metal_tex
-	_mat_gunmetal.normal_scale = 0.18
+	_mat_gunmetal.normal_scale = 0.16
 
-	# Brushed steel accents (hammer, trigger, ejector rod, rims)
+	# Satin brushed steel accents (hammer, trigger, ejector rod, rims)
 	_mat_steel_bright = StandardMaterial3D.new()
-	_mat_steel_bright.albedo_color = Color(0.62, 0.65, 0.70)
-	_mat_steel_bright.metallic = 0.88
-	_mat_steel_bright.roughness = 0.26
+	_mat_steel_bright.albedo_color = Color(0.52, 0.55, 0.60)
+	_mat_steel_bright.metallic = 0.82
+	_mat_steel_bright.roughness = 0.40
 
 	_mat_dark_bore = StandardMaterial3D.new()
 	_mat_dark_bore.albedo_color = Color(0.02, 0.018, 0.018)
@@ -407,45 +407,50 @@ func _build_muzzle_fx() -> void:
 	_muzzle_flash_light.shadow_enabled = false
 	_muzzle_point.add_child(_muzzle_flash_light)
 
-	# Glowing flash star mesh
+	# Prominent glowing muzzle flame starburst (visible 0.18-0.22s on live shot)
 	_muzzle_flash_mesh = MeshInstance3D.new()
 	_muzzle_flash_mesh.name = "MuzzleFlashCore"
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.036
-	sphere.height = 0.072
-	_muzzle_flash_mesh.mesh = sphere
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.008
+	cone.bottom_radius = 0.055
+	cone.height = 0.15
+	cone.radial_segments = 12
+	_muzzle_flash_mesh.mesh = cone
+	_muzzle_flash_mesh.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	_muzzle_flash_mesh.position = Vector3(0.0, 0.0, -0.075)
 	var flash_mat := StandardMaterial3D.new()
-	flash_mat.albedo_color = Color(1.0, 0.92, 0.65)
+	flash_mat.albedo_color = Color(1.0, 0.94, 0.68)
 	flash_mat.emission_enabled = true
-	flash_mat.emission = Color(1.0, 0.72, 0.28)
-	flash_mat.emission_energy_multiplier = 8.0
+	flash_mat.emission = Color(1.0, 0.72, 0.22)
+	flash_mat.emission_energy_multiplier = 10.0
 	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flash_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_muzzle_flash_mesh.material_override = flash_mat
 	_muzzle_flash_mesh.visible = false
 	_muzzle_flash_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle_point.add_child(_muzzle_flash_mesh)
 
-	# One-shot muzzle smoke puff GPUParticles3D
+	# Prominent rising gray gunpowder smoke plume
 	_muzzle_smoke = GPUParticles3D.new()
 	_muzzle_smoke.name = "MuzzleSmoke"
-	_muzzle_smoke.amount = 18
-	_muzzle_smoke.lifetime = 1.4
+	_muzzle_smoke.amount = 28
+	_muzzle_smoke.lifetime = 2.0
 	_muzzle_smoke.one_shot = true
-	_muzzle_smoke.explosiveness = 0.85
+	_muzzle_smoke.explosiveness = 0.80
 	_muzzle_smoke.emitting = false
 	_muzzle_smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var proc := ParticleProcessMaterial.new()
-	proc.direction = Vector3(0.0, 0.25, -1.0)
-	proc.spread = 32.0
-	proc.gravity = Vector3(0.0, 0.22, 0.0)
-	proc.initial_velocity_min = 0.18
-	proc.initial_velocity_max = 0.55
-	proc.damping_min = 0.6
-	proc.damping_max = 1.1
-	proc.scale_min = 0.6
-	proc.scale_max = 2.0
-	proc.color = Color(0.75, 0.72, 0.68, 0.42)
+	proc.direction = Vector3(0.0, 0.35, -1.0)
+	proc.spread = 38.0
+	proc.gravity = Vector3(0.0, 0.32, 0.0)
+	proc.initial_velocity_min = 0.24
+	proc.initial_velocity_max = 0.75
+	proc.damping_min = 0.8
+	proc.damping_max = 1.4
+	proc.scale_min = 0.8
+	proc.scale_max = 2.6
+	proc.color = Color(0.76, 0.74, 0.70, 0.68)
 	_muzzle_smoke.process_material = proc
 
 	var grad_tex := GradientTexture2D.new()
@@ -457,9 +462,9 @@ func _build_muzzle_fx() -> void:
 	var grad := Gradient.new()
 	grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
 	grad.colors = PackedColorArray([
-		Color(0.85, 0.82, 0.78, 0.55),
-		Color(0.65, 0.62, 0.58, 0.22),
-		Color(0.50, 0.48, 0.46, 0.0),
+		Color(0.86, 0.84, 0.80, 0.72),
+		Color(0.68, 0.66, 0.62, 0.36),
+		Color(0.52, 0.50, 0.48, 0.0),
 	])
 	grad_tex.gradient = grad
 
@@ -471,7 +476,7 @@ func _build_muzzle_fx() -> void:
 	smoke_mat.vertex_color_use_as_albedo = true
 
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.085, 0.085)
+	quad.size = Vector2(0.13, 0.13)
 	quad.material = smoke_mat
 	_muzzle_smoke.draw_pass_1 = quad
 	_muzzle_point.add_child(_muzzle_smoke)
@@ -581,13 +586,14 @@ func play_live_shot() -> void:
 	play_dry_fire()
 	if _muzzle_flash_light and _muzzle_flash_mesh:
 		_muzzle_flash_mesh.visible = true
-		_muzzle_flash_mesh.scale = Vector3.ONE * 1.85
-		_muzzle_flash_light.light_energy = 28.0
+		_muzzle_flash_mesh.scale = Vector3.ONE * 1.45
+		_muzzle_flash_light.light_energy = 32.0
 		var flash_tw := create_tween()
+		flash_tw.tween_interval(0.06)
 		flash_tw.set_parallel(true)
 		flash_tw.tween_property(_muzzle_flash_light, "light_energy", 0.0, 0.18) \
 			.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-		flash_tw.tween_property(_muzzle_flash_mesh, "scale", Vector3.ONE * 0.2, 0.14) \
+		flash_tw.tween_property(_muzzle_flash_mesh, "scale", Vector3.ONE * 0.15, 0.15) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		flash_tw.chain().tween_callback(func() -> void:
 			_muzzle_flash_mesh.visible = false

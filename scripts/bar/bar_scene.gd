@@ -341,18 +341,18 @@ func _build_center_table_and_props() -> void:
 	_table_gun_rest.rotation_degrees = Vector3(0.0, -32.0, 86.0)
 	table_root.add_child(_table_gun_rest)
 
-	# Anchor: Player 1st-person holding revolver in lower-right foreground (clearly lit, zero obstruction)
+	# Anchor: Player 1st-person holding revolver cleanly in lower-right foreground
 	_player_gun_hold = Node3D.new()
 	_player_gun_hold.name = "PlayerGunHoldAnchor"
-	_player_gun_hold.position = Vector3(0.13, 1.21, 0.84)
-	_player_gun_hold.rotation_degrees = Vector3(10.0, 28.0, -8.0)
+	_player_gun_hold.position = Vector3(0.16, 1.17, 0.78)
+	_player_gun_hold.rotation_degrees = Vector3(12.0, 22.0, -6.0)
 	table_root.add_child(_player_gun_hold)
 
-	# Anchor: Player aiming toward lower-right/side temple edge (never blocks screen center!)
+	# Anchor: Player aiming gracefully from lower-right edge toward temple (never blocks center view!)
 	_player_gun_aim = Node3D.new()
 	_player_gun_aim.name = "PlayerGunAimAnchor"
-	_player_gun_aim.position = Vector3(0.24, 1.23, 0.99)
-	_player_gun_aim.rotation_degrees = Vector3(10.0, 68.0, -14.0)
+	_player_gun_aim.position = Vector3(0.28, 1.21, 0.90)
+	_player_gun_aim.rotation_degrees = Vector3(20.0, 46.0, -16.0)
 	table_root.add_child(_player_gun_aim)
 
 	# Star of the game: 3D 6-chamber Revolver
@@ -361,40 +361,25 @@ func _build_center_table_and_props() -> void:
 	table_root.add_child(revolver)
 	revolver.global_transform = _table_gun_rest.global_transform
 
-	# Warm rim-glint light over center table
+	# Subtle warm rim-glint light over center table
 	var rev_glint := OmniLight3D.new()
 	rev_glint.name = "RevolverGlintLight"
-	rev_glint.light_color = Color(1.0, 0.86, 0.65)
-	rev_glint.light_energy = 0.72
+	rev_glint.light_color = Color(1.0, 0.84, 0.62)
+	rev_glint.light_energy = 0.45
 	rev_glint.omni_range = 1.6
 	rev_glint.shadow_enabled = false
-	rev_glint.position = Vector3(0.16, TABLE_TOP_Y + 0.42, 0.45)
+	rev_glint.position = Vector3(0.16, TABLE_TOP_Y + 0.44, 0.42)
 	table_root.add_child(rev_glint)
 
-	# Dedicated subtle player-side fill light so the FPS revolver gunmetal & brass shine clearly
+	# Soft low-energy player fill light (0.32 prevents any white blowout on barrel/sight)
 	var player_gun_fill := OmniLight3D.new()
 	player_gun_fill.name = "PlayerGunFillLight"
-	player_gun_fill.light_color = Color(1.0, 0.88, 0.72)
-	player_gun_fill.light_energy = 1.25
-	player_gun_fill.omni_range = 1.45
+	player_gun_fill.light_color = Color(1.0, 0.84, 0.66)
+	player_gun_fill.light_energy = 0.32
+	player_gun_fill.omni_range = 1.6
 	player_gun_fill.shadow_enabled = false
-	player_gun_fill.position = Vector3(-0.14, 1.46, 1.18)
+	player_gun_fill.position = Vector3(-0.22, 1.48, 1.24)
 	table_root.add_child(player_gun_fill)
-
-	# 3D speech bubble for the local player's emotes (floats cleanly at lower-front table edge)
-	_player_speech_label = Label3D.new()
-	_player_speech_label.name = "PlayerSpeechBubble3D"
-	_player_speech_label.position = Vector3(0.0, 1.16, 0.52)
-	_player_speech_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_player_speech_label.font_size = 40
-	_player_speech_label.pixel_size = 0.0024
-	_player_speech_label.modulate = Color(1.0, 0.90, 0.64, 0.0)
-	_player_speech_label.outline_modulate = Color(0.06, 0.04, 0.03, 0.95)
-	_player_speech_label.outline_size = 14
-	_player_speech_label.shaded = false
-	_player_speech_label.no_depth_test = true
-	_player_speech_label.visible = false
-	table_root.add_child(_player_speech_label)
 
 	# Table Props
 	_build_ashtray(table_root, Vector3(-0.38, TABLE_TOP_Y + 0.005, 0.22))

@@ -30,6 +30,9 @@ const TEX_WOOD_ROUGH: Texture2D = preload("res://assets/textures/bar/dark_wood_r
 const TEX_LEATHER_DIFF: Texture2D = preload("res://assets/textures/bar/leather_diff.jpg")
 const TEX_LEATHER_NOR: Texture2D = preload("res://assets/textures/bar/leather_nor.jpg")
 const TEX_LEATHER_ROUGH: Texture2D = preload("res://assets/textures/bar/leather_rough.jpg")
+const TEX_FELT_DIFF: Texture2D = preload("res://assets/textures/bar/felt_velvet_diff.jpg")
+const TEX_FELT_NOR: Texture2D = preload("res://assets/textures/bar/felt_velvet_nor.jpg")
+const TEX_FELT_ROUGH: Texture2D = preload("res://assets/textures/bar/felt_velvet_rough.jpg")
 
 const TABLE_RADIUS: float = 0.88
 const TABLE_TOP_Y: float = 0.82
@@ -170,14 +173,11 @@ func _compute_branch_aabb(node: Node3D) -> AABB:
 
 func _create_materials() -> void:
 	_mat_dark_wood = _make_pbr_mat(TEX_WOOD_DIFF, TEX_WOOD_NOR, TEX_WOOD_ROUGH, Color(0.64, 0.50, 0.40), Vector3(2.0, 2.0, 1.0), 0.46, 0.45, 0.04)
-	_mat_wall_wood = _make_pbr_mat(TEX_PANEL_DIFF, TEX_PANEL_NOR, TEX_PANEL_ROUGH, Color(0.58, 0.46, 0.38), Vector3(4.2, 1.4, 1.0), 0.72, 0.65, 0.02)
-	_mat_brick_wall = _make_pbr_mat(TEX_BRICK_DIFF, TEX_BRICK_NOR, TEX_BRICK_ROUGH, Color(0.62, 0.54, 0.48), Vector3(3.4, 1.5, 1.0), 0.88, 0.85, 0.0)
-	_mat_floor_wood = _make_pbr_mat(TEX_PARQUET_DIFF, TEX_PARQUET_NOR, TEX_PARQUET_ROUGH, Color(0.36, 0.27, 0.20), Vector3(4.5, 4.5, 1.0), 0.62, 0.55, 0.03)
+	_mat_wall_wood = _make_pbr_mat(TEX_PANEL_DIFF, TEX_PANEL_NOR, TEX_PANEL_ROUGH, Color(0.76, 0.62, 0.50), Vector3(4.2, 1.4, 1.0), 0.72, 0.65, 0.02)
+	_mat_brick_wall = _make_pbr_mat(TEX_BRICK_DIFF, TEX_BRICK_NOR, TEX_BRICK_ROUGH, Color(0.84, 0.74, 0.66), Vector3(3.4, 1.5, 1.0), 0.88, 0.85, 0.0)
+	_mat_floor_wood = _make_pbr_mat(TEX_PARQUET_DIFF, TEX_PARQUET_NOR, TEX_PARQUET_ROUGH, Color(0.56, 0.42, 0.30), Vector3(4.5, 4.5, 1.0), 0.48, 0.55, 0.03)
 
-	_mat_felt = StandardMaterial3D.new()
-	_mat_felt.albedo_color = Color(0.17, 0.055, 0.055)
-	_mat_felt.roughness = 0.94
-	_mat_felt.metallic = 0.0
+	_mat_felt = _make_pbr_mat(TEX_FELT_DIFF, TEX_FELT_NOR, TEX_FELT_ROUGH, Color(0.48, 0.12, 0.12), Vector3(3.0, 3.0, 1.0), 0.88, 0.50, 0.0)
 
 	_mat_brass = StandardMaterial3D.new()
 	_mat_brass.albedo_color = Color(0.78, 0.60, 0.28)
@@ -224,10 +224,10 @@ func _create_materials() -> void:
 func _setup_environment() -> void:
 	# Subtle warm dark sky for metallic PBR reflections on gunmetal & brass (still dark bar interior)
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.12, 0.09, 0.07)
-	sky_mat.sky_horizon_color = Color(0.22, 0.15, 0.10)
+	sky_mat.sky_top_color = Color(0.18, 0.13, 0.10)
+	sky_mat.sky_horizon_color = Color(0.32, 0.22, 0.15)
 	sky_mat.ground_bottom_color = Color(0.05, 0.04, 0.035)
-	sky_mat.ground_horizon_color = Color(0.14, 0.10, 0.07)
+	sky_mat.ground_horizon_color = Color(0.18, 0.13, 0.09)
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 
@@ -237,7 +237,7 @@ func _setup_environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.24, 0.18, 0.15)
-	env.ambient_light_energy = 0.34
+	env.ambient_light_energy = 0.44
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.08
@@ -350,16 +350,27 @@ func _build_back_bar_and_shelves() -> void:
 	for dx in [-2.42, -0.86, 0.86, 2.42]:
 		_add_box(bar_root, "ShelfDivider_%d" % int(round(dx * 10.0)), Vector3(0.09, 1.54, 0.36), Vector3(dx, 1.86, -4.22), Vector3.ZERO, _mat_dark_wood, false)
 
-	# Single soft non-shadow warm accent light to catch glossy bottle glass
+	# Soft non-shadow warm accent lights to catch glossy bottle glass & brick wall relief
 	var shelf_glow := OmniLight3D.new()
 	shelf_glow.name = "BackBarShelfGlow"
 	shelf_glow.light_color = Color(1.0, 0.76, 0.42)
-	shelf_glow.light_energy = 0.65
-	shelf_glow.omni_range = 4.6
-	shelf_glow.omni_attenuation = 1.4
+	shelf_glow.light_energy = 1.25
+	shelf_glow.omni_range = 5.4
+	shelf_glow.omni_attenuation = 1.25
 	shelf_glow.shadow_enabled = false
 	shelf_glow.position = Vector3(0.0, 1.72, -3.72)
 	bar_root.add_child(shelf_glow)
+
+	for side_cfg in [["L", -2.05], ["R", 2.05]]:
+		var accent := OmniLight3D.new()
+		accent.name = "BackBarAccent%s" % String(side_cfg[0])
+		accent.light_color = Color(1.0, 0.72, 0.36)
+		accent.light_energy = 1.15
+		accent.omni_range = 5.5
+		accent.omni_attenuation = 1.35
+		accent.shadow_enabled = false
+		accent.position = Vector3(float(side_cfg[1]), 2.05, -3.55)
+		bar_root.add_child(accent)
 
 	var shelf_heights: Array[float] = [1.32, 1.78, 2.22]
 	var bottle_scenes: Array[PackedScene] = [
@@ -433,6 +444,24 @@ func _build_neon_sign() -> void:
 	neon_root.add_child(_neon_light)
 
 
+func _polish_table_wood(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			var sc: int = mi.mesh.get_surface_count()
+			for s in range(sc):
+				var base_mat: Material = mi.get_active_material(s)
+				if base_mat is StandardMaterial3D:
+					var mat := (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					mat.roughness = minf(mat.roughness, 0.38)
+					mat.clearcoat_enabled = true
+					mat.clearcoat = 0.38
+					mat.clearcoat_roughness = 0.26
+					mi.set_surface_override_material(s, mat)
+	for child in node.get_children():
+		_polish_table_wood(child)
+
+
 func _build_center_table_and_props() -> void:
 	var table_root := Node3D.new()
 	table_root.name = "RoundGameTable"
@@ -450,12 +479,27 @@ func _build_center_table_and_props() -> void:
 		table_model.scale = Vector3(sx, sy, sz)
 		var center: Vector3 = tb_box.position + tb_box.size * 0.5
 		table_model.position = Vector3(-center.x * sx, -tb_box.position.y * sy, -center.z * sz)
+	_polish_table_wood(table_model)
 	_set_branch_shadow_casting(table_model, true)
 	table_root.add_child(table_model)
 
-	# Flush Noir casino tabletop felt & brass inlay resting cleanly on top of polished table
-	_add_cyl(table_root, "BrassInlayRing", 0.74, 0.74, 0.003, 40, Vector3(0.0, TABLE_TOP_Y + 0.0015, 0.0), Vector3.ZERO, _mat_brass, false)
-	_add_cyl(table_root, "CenterFeltMat", 0.715, 0.715, 0.005, 40, Vector3(0.0, TABLE_TOP_Y + 0.0025, 0.0), Vector3.ZERO, _mat_felt, false)
+	# Compact velvet felt centerpiece & brass inlay exposing a wide polished mahogany rim (~43 cm)
+	_add_cyl(table_root, "BrassInlayRing", 0.448, 0.448, 0.003, 40, Vector3(0.0, TABLE_TOP_Y + 0.0015, 0.0), Vector3.ZERO, _mat_brass, false)
+	_add_cyl(table_root, "CenterFeltMat", 0.430, 0.430, 0.005, 40, Vector3(0.0, TABLE_TOP_Y + 0.0025, 0.0), Vector3.ZERO, _mat_felt, false)
+
+	var leather_border := MeshInstance3D.new()
+	leather_border.name = "StitchedLeatherBorder"
+	var border_torus := TorusMesh.new()
+	border_torus.inner_radius = 0.410
+	border_torus.outer_radius = 0.422
+	border_torus.rings = 40
+	border_torus.ring_segments = 8
+	leather_border.mesh = border_torus
+	leather_border.material_override = _mat_leather
+	leather_border.position = Vector3(0.0, TABLE_TOP_Y + 0.0052, 0.0)
+	leather_border.scale = Vector3(1.0, 0.28, 1.0)
+	leather_border.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	table_root.add_child(leather_border)
 
 	# Flat PBR leather & brass center mat (zero clipping with the revolver!)
 	_add_cyl(table_root, "RevolverCenterMat", 0.21, 0.22, 0.004, 28, Vector3(0.0, TABLE_TOP_Y + 0.0065, 0.0), Vector3.ZERO, _mat_leather, false)
@@ -488,35 +532,46 @@ func _build_center_table_and_props() -> void:
 	table_root.add_child(revolver)
 	revolver.global_transform = _table_gun_rest.global_transform
 
-	# Subtle warm rim-glint light over center table
+	# Warm rim-glint light over center table to highlight blued gunmetal & brass
 	var rev_glint := OmniLight3D.new()
 	rev_glint.name = "RevolverGlintLight"
 	rev_glint.light_color = Color(1.0, 0.84, 0.62)
-	rev_glint.light_energy = 0.45
+	rev_glint.light_energy = 0.68
 	rev_glint.omni_range = 1.6
 	rev_glint.shadow_enabled = false
 	rev_glint.position = Vector3(0.16, TABLE_TOP_Y + 0.44, 0.42)
 	table_root.add_child(rev_glint)
 
-	# Soft low-energy player fill light (0.32 prevents any white blowout on barrel/sight)
+	# Soft non-shadow player fill light
 	var player_gun_fill := OmniLight3D.new()
 	player_gun_fill.name = "PlayerGunFillLight"
 	player_gun_fill.light_color = Color(1.0, 0.84, 0.66)
-	player_gun_fill.light_energy = 0.32
+	player_gun_fill.light_energy = 0.46
 	player_gun_fill.omni_range = 1.6
 	player_gun_fill.shadow_enabled = false
 	player_gun_fill.position = Vector3(-0.22, 1.48, 1.24)
 	table_root.add_child(player_gun_fill)
 
-	# Table Props (3D GLB)
-	_build_ashtray(table_root, Vector3(-0.38, TABLE_TOP_Y + 0.005, 0.22))
-	_build_whiskey_glass(table_root, "WhiskeyGlass_1", Vector3(0.42, TABLE_TOP_Y + 0.005, -0.14))
-	_build_whiskey_glass(table_root, "WhiskeyGlass_2", Vector3(-0.34, TABLE_TOP_Y + 0.005, -0.34))
+	# Soft warm bounce fill beneath table to reveal herringbone parquet floor & bar stools
+	var floor_bounce := OmniLight3D.new()
+	floor_bounce.name = "FloorBounceFill"
+	floor_bounce.light_color = Color(1.0, 0.76, 0.46)
+	floor_bounce.light_energy = 0.42
+	floor_bounce.omni_range = 4.8
+	floor_bounce.omni_attenuation = 1.3
+	floor_bounce.shadow_enabled = false
+	floor_bounce.position = Vector3(0.0, 0.68, 0.25)
+	table_root.add_child(floor_bounce)
 
-	# Vintage brass flip lighter resting flat beside the ashtray
+	# Table Props (3D GLB) seated cleanly on exposed polished mahogany rim between seats
+	_build_ashtray(table_root, Vector3(-0.30, TABLE_TOP_Y + 0.001, 0.51))
+	_build_whiskey_glass(table_root, "WhiskeyGlass_1", Vector3(0.58, TABLE_TOP_Y + 0.001, 0.0))
+	_build_whiskey_glass(table_root, "WhiskeyGlass_2", Vector3(-0.29, TABLE_TOP_Y + 0.001, -0.50))
+
+	# Vintage brass flip lighter resting flat beside the ashtray on the mahogany rim
 	var lighter := MODEL_VINTAGE_LIGHTER.instantiate() as Node3D
 	lighter.name = "VintageLighter"
-	lighter.position = Vector3(-0.265, TABLE_TOP_Y + 0.012, 0.285)
+	lighter.position = Vector3(-0.18, TABLE_TOP_Y + 0.008, 0.54)
 	lighter.rotation_degrees = Vector3(-90.0, 28.0, 0.0)
 	_set_branch_shadow_casting(lighter, false)
 	table_root.add_child(lighter)
@@ -1004,7 +1059,7 @@ func set_tension_light(active: bool) -> void:
 		_tension_light_tween.tween_property(_spot_light, "spot_angle", 32.0 if active else 48.0, 0.45)
 		_tension_light_tween.tween_property(_spot_light, "light_energy", 5.2 if active else 7.0, 0.45)
 	if _world_env and _world_env.environment:
-		_tension_light_tween.tween_property(_world_env.environment, "ambient_light_energy", 0.14 if active else 0.34, 0.45)
+		_tension_light_tween.tween_property(_world_env.environment, "ambient_light_energy", 0.16 if active else 0.44, 0.45)
 
 
 func show_player_emote(text: String, duration: float = 2.0) -> void:

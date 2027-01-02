@@ -26,6 +26,29 @@ const COAT_TONES: Array[Dictionary] = [
 	{"name": "Tütün", "coat": Color(0.38, 0.30, 0.21), "accent": Color(0.20, 0.40, 0.68)},
 ]
 
+const MODEL_CHAR_PELVIS: PackedScene = preload("res://assets/models/char_pelvis.glb")
+const MODEL_CHAR_TORSO: PackedScene = preload("res://assets/models/char_torso.glb")
+const MODEL_CHAR_HEAD: PackedScene = preload("res://assets/models/char_head.glb")
+const MODEL_HAT_FEDORA: PackedScene = preload("res://assets/models/hat_fedora.glb")
+const MODEL_HAT_FLATCAP: PackedScene = preload("res://assets/models/hat_flatcap.glb")
+const MODEL_HAT_BOWLER: PackedScene = preload("res://assets/models/hat_bowler.glb")
+const MODEL_MASK_NOIR: PackedScene = preload("res://assets/models/mask_noir.glb")
+const MODEL_GLASSES_NOIR: PackedScene = preload("res://assets/models/glasses_noir.glb")
+const MODEL_CHAR_UPPER_ARM: PackedScene = preload("res://assets/models/char_upper_arm.glb")
+const MODEL_CHAR_FOREARM: PackedScene = preload("res://assets/models/char_forearm.glb")
+const MODEL_CHAR_HAND_LEFT: PackedScene = preload("res://assets/models/char_hand_left.glb")
+const MODEL_CHAR_HAND_RIGHT: PackedScene = preload("res://assets/models/char_hand_right.glb")
+
+const TEX_SUIT_WOOL_DIFF: Texture2D = preload("res://assets/textures/characters/suit_wool_diff.jpg")
+const TEX_SUIT_WOOL_NOR: Texture2D = preload("res://assets/textures/characters/suit_wool_nor.jpg")
+const TEX_SUIT_WOOL_ROUGH: Texture2D = preload("res://assets/textures/characters/suit_wool_rough.jpg")
+const TEX_GLOVE_LEATHER_DIFF: Texture2D = preload("res://assets/textures/characters/glove_leather_diff.jpg")
+const TEX_GLOVE_LEATHER_NOR: Texture2D = preload("res://assets/textures/characters/glove_leather_nor.jpg")
+const TEX_GLOVE_LEATHER_ROUGH: Texture2D = preload("res://assets/textures/characters/glove_leather_rough.jpg")
+const TEX_SHIRT_LINEN_DIFF: Texture2D = preload("res://assets/textures/characters/shirt_linen_diff.jpg")
+const TEX_SHIRT_LINEN_NOR: Texture2D = preload("res://assets/textures/characters/shirt_linen_nor.jpg")
+const TEX_SHIRT_LINEN_ROUGH: Texture2D = preload("res://assets/textures/characters/shirt_linen_rough.jpg")
+
 const APPEARANCE_PRESETS: Array[Dictionary] = [
 	{"name": "Dedektif", "style": Style.FEDORA_DETECTIVE, "coat": Color(0.26, 0.16, 0.11), "accent": Color(0.72, 0.14, 0.14)},
 	{"name": "Maske", "style": Style.MASQUERADE_MASK, "coat": Color(0.32, 0.09, 0.14), "accent": Color(0.86, 0.66, 0.24)},
@@ -158,26 +181,86 @@ func _add_mesh(parent: Node3D, node_name: String, mesh: Mesh, pos: Vector3, rot_
 	return mi
 
 
-func _build_character() -> void:
-	var mat_coat := _make_mat(coat_color, 0.76, 0.05)
-	var mat_coat_trim := _make_mat(coat_color.lightened(0.16), 0.70, 0.06)
-	var mat_shirt := _make_mat(Color(0.82, 0.78, 0.72), 0.74, 0.0)
-	var mat_accent := _make_mat(accent_color, 0.54, 0.08)
-	var mat_skin := _make_mat(Color(0.64, 0.54, 0.47), 0.66, 0.02)
-	var mat_shadow_eye := _make_mat(Color(0.05, 0.04, 0.04), 0.85, 0.0)
-	var mat_glove := _make_mat(Color(0.15, 0.12, 0.11), 0.48, 0.10)
-	var mat_hat := _make_mat(coat_color.darkened(0.24), 0.82, 0.04)
-	var mat_brass := _make_mat(Color(0.84, 0.66, 0.28), 0.26, 0.88)
-	var mat_mask := _make_mat(Color(0.88, 0.84, 0.76), 0.36, 0.10)
-	var mat_smoked_glass := _make_mat(Color(0.07, 0.07, 0.08), 0.12, 0.35)
+func _clamp_color(c: Color) -> Color:
+	return Color(clampf(c.r, 0.0, 1.0), clampf(c.g, 0.0, 1.0), clampf(c.b, 0.0, 1.0), c.a)
 
-	# Seated pelvis/lower coat resting on stool
-	var seat_block := CylinderMesh.new()
-	seat_block.top_radius = 0.19
-	seat_block.bottom_radius = 0.21
-	seat_block.height = 0.22
-	seat_block.radial_segments = 16
-	_add_mesh(self, "SeatedBase", seat_block, Vector3(0.0, 0.67, 0.02), Vector3.ZERO, mat_coat)
+
+func _make_pbr_mat(diff: Texture2D, nor: Texture2D, rough: Texture2D, tint: Color, roughness: float = 0.80, normal_scale: float = 0.45, metallic: float = 0.02, uv_scale: Vector3 = Vector3.ONE) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = _clamp_color(tint)
+	mat.albedo_texture = diff
+	mat.roughness = roughness
+	mat.roughness_texture = rough
+	mat.metallic = metallic
+	mat.normal_enabled = true
+	mat.normal_texture = nor
+	mat.normal_scale = normal_scale
+	mat.uv1_scale = uv_scale
+	return mat
+
+
+func _apply_named_materials(node: Node, mat_map: Dictionary, cast_shadow: bool = true) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi.mesh != null:
+			var sc: int = mi.mesh.get_surface_count()
+			for s in range(sc):
+				var surf_mat: Material = mi.mesh.surface_get_material(s)
+				if surf_mat == null:
+					surf_mat = mi.get_active_material(s)
+				if surf_mat != null:
+					var mname: String = surf_mat.resource_name
+					if mname.contains("."):
+						mname = mname.split(".")[0]
+					if mat_map.has(mname):
+						mi.set_surface_override_material(s, mat_map[mname] as Material)
+	for child in node.get_children():
+		_apply_named_materials(child, mat_map, cast_shadow)
+
+
+func _attach_glb(parent: Node3D, node_name: String, scene: PackedScene, mat_map: Dictionary, cast_shadow: bool = true) -> Node3D:
+	var inst := scene.instantiate() as Node3D
+	inst.name = node_name
+	inst.scale = Vector3.ONE
+	_apply_named_materials(inst, mat_map, cast_shadow)
+	parent.add_child(inst)
+	return inst
+
+
+func _build_character() -> void:
+	# Brightened tint compensates for dark herringbone wool albedo texture multiplication
+	var mat_coat := _make_pbr_mat(TEX_SUIT_WOOL_DIFF, TEX_SUIT_WOOL_NOR, TEX_SUIT_WOOL_ROUGH, coat_color * 1.45, 0.84, 0.52, 0.02, Vector3(2.2, 2.2, 1.0))
+	var mat_coat_trim := _make_pbr_mat(TEX_SUIT_WOOL_DIFF, TEX_SUIT_WOOL_NOR, TEX_SUIT_WOOL_ROUGH, coat_color.lightened(0.14) * 1.45, 0.76, 0.45, 0.04, Vector3(2.2, 2.2, 1.0))
+	var mat_shirt := _make_pbr_mat(TEX_SHIRT_LINEN_DIFF, TEX_SHIRT_LINEN_NOR, TEX_SHIRT_LINEN_ROUGH, Color(0.92, 0.88, 0.82), 0.80, 0.40, 0.0, Vector3(3.0, 3.0, 1.0))
+	var mat_glove := _make_pbr_mat(TEX_GLOVE_LEATHER_DIFF, TEX_GLOVE_LEATHER_NOR, TEX_GLOVE_LEATHER_ROUGH, Color(0.46, 0.38, 0.34), 0.42, 0.50, 0.08, Vector3(2.4, 2.4, 1.0))
+	var mat_hat := _make_pbr_mat(TEX_SUIT_WOOL_DIFF, TEX_SUIT_WOOL_NOR, TEX_SUIT_WOOL_ROUGH, coat_color.darkened(0.32) * 1.35, 0.86, 0.48, 0.02, Vector3(2.2, 2.2, 1.0))
+	var mat_accent := _make_mat(accent_color, 0.50, 0.08)
+	var mat_skin := _make_mat(Color(0.68, 0.56, 0.48), 0.64, 0.02)
+	var mat_skin_shadow := _make_mat(Color(0.46, 0.36, 0.31), 0.78, 0.0)
+	var mat_eye := _make_mat(Color(0.04, 0.035, 0.035), 0.14, 0.15)
+	var mat_brass := _make_mat(Color(0.86, 0.68, 0.28), 0.25, 0.90)
+	var mat_mask := _make_mat(Color(0.92, 0.88, 0.81), 0.28, 0.08)
+	var mat_smoked_glass := _make_mat(Color(0.05, 0.05, 0.06, 0.88), 0.08, 0.35)
+	mat_smoked_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	var mat_map: Dictionary = {
+		"MatCoat": mat_coat,
+		"MatCoatTrim": mat_coat_trim,
+		"MatShirt": mat_shirt,
+		"MatAccent": mat_accent,
+		"MatSkin": mat_skin,
+		"MatSkinShadow": mat_skin_shadow,
+		"MatEye": mat_eye,
+		"MatHat": mat_hat,
+		"MatGlove": mat_glove,
+		"MatBrass": mat_brass,
+		"MatMask": mat_mask,
+		"MatGlass": mat_smoked_glass,
+	}
+
+	# Seated pelvis, thighs, leather belt & brass buckle resting on bar stool
+	_attach_glb(self, "SeatedPelvisGLB", MODEL_CHAR_PELVIS, mat_map, true)
 
 	# Torso pivot
 	_torso_pivot = Node3D.new()
@@ -185,49 +268,17 @@ func _build_character() -> void:
 	_torso_pivot.position = Vector3(0.0, _base_torso_y, 0.0)
 	add_child(_torso_pivot)
 
-	var torso_mesh := CylinderMesh.new()
-	torso_mesh.top_radius = 0.225
-	torso_mesh.bottom_radius = 0.175
-	torso_mesh.height = 0.46
-	torso_mesh.radial_segments = 18
-	var torso_mi: MeshInstance3D = _add_mesh(_torso_pivot, "TorsoCoat", torso_mesh, Vector3(0.0, 0.22, 0.0), Vector3.ZERO, mat_coat)
-	# Slightly flatten Z depth (front surface ~ -0.172) so shirt, tie & lapels sit cleanly proud with ZERO Z-fighting!
-	torso_mi.scale = Vector3(1.0, 1.0, 0.82)
-
-	var shoulder_mesh := CapsuleMesh.new()
-	shoulder_mesh.radius = 0.090
-	shoulder_mesh.height = 0.50
-	shoulder_mesh.radial_segments = 14
-	_add_mesh(_torso_pivot, "Shoulders", shoulder_mesh, Vector3(0.0, 0.40, 0.0), Vector3(0.0, 0.0, 90.0), mat_coat_trim)
-
-	var collar_mesh := CylinderMesh.new()
-	collar_mesh.top_radius = 0.095
-	collar_mesh.bottom_radius = 0.115
-	collar_mesh.height = 0.08
-	collar_mesh.radial_segments = 14
-	_add_mesh(_torso_pivot, "CoatCollar", collar_mesh, Vector3(0.0, 0.45, 0.015), Vector3(-6.0, 0.0, 0.0), mat_coat_trim)
-
-	var shirt_mesh := BoxMesh.new()
-	shirt_mesh.size = Vector3(0.104, 0.23, 0.022)
-	_add_mesh(_torso_pivot, "ShirtFront", shirt_mesh, Vector3(0.0, 0.305, -0.188), Vector3(6.0, 0.0, 0.0), mat_shirt)
-
-	var tie_mesh := BoxMesh.new()
-	tie_mesh.size = Vector3(0.032, 0.21, 0.012)
-	_add_mesh(_torso_pivot, "Tie", tie_mesh, Vector3(0.0, 0.295, -0.207), Vector3(6.0, 0.0, 0.0), mat_accent)
-
-	var lapel_mesh := BoxMesh.new()
-	lapel_mesh.size = Vector3(0.052, 0.24, 0.020)
-	_add_mesh(_torso_pivot, "LapelLeft", lapel_mesh, Vector3(-0.084, 0.315, -0.192), Vector3(6.0, 16.0, -10.0), mat_coat_trim)
-	_add_mesh(_torso_pivot, "LapelRight", lapel_mesh, Vector3(0.084, 0.315, -0.192), Vector3(6.0, -16.0, 10.0), mat_coat_trim)
+	# Tailored double-breasted suit jacket with Boolean V-opening, lapel ribbon, shirt, Windsor tie & buttons
+	_attach_glb(_torso_pivot, "TorsoJacketGLB", MODEL_CHAR_TORSO, mat_map, true)
 
 	# Nested articulated LEFT & RIGHT ARMS (Torso -> ShoulderPivot -> UpperArm -> ElbowPivot -> Forearm -> WristPivot -> HandRoot -> WeaponSocket)
-	var left_arm: Dictionary = _build_articulated_arm(-1.0, mat_coat, mat_shirt, mat_glove)
+	var left_arm: Dictionary = _build_articulated_arm(-1.0, mat_map)
 	_left_shoulder_pivot = left_arm["shoulder"] as Node3D
 	_left_elbow_pivot = left_arm["elbow"] as Node3D
 	_left_wrist_pivot = left_arm["wrist"] as Node3D
 	_left_hand_root = left_arm["hand"] as Node3D
 
-	var right_arm: Dictionary = _build_articulated_arm(1.0, mat_coat, mat_shirt, mat_glove)
+	var right_arm: Dictionary = _build_articulated_arm(1.0, mat_map)
 	_right_shoulder_pivot = right_arm["shoulder"] as Node3D
 	_right_elbow_pivot = right_arm["elbow"] as Node3D
 	_right_wrist_pivot = right_arm["wrist"] as Node3D
@@ -264,114 +315,29 @@ func _build_character() -> void:
 	var rc_lug := _add_mesh(_right_cuff_ring, "RightCuffLug", lug_mesh, Vector3(-0.041, 0.0, 0.0), Vector3.ZERO, mat_cuff_steel)
 	rc_lug.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# Neck & Head
-	var neck_mesh := CylinderMesh.new()
-	neck_mesh.top_radius = 0.056
-	neck_mesh.bottom_radius = 0.066
-	neck_mesh.height = 0.11
-	neck_mesh.radial_segments = 12
-	_neck_mesh = _add_mesh(_torso_pivot, "Neck", neck_mesh, Vector3(0.0, 0.49, -0.01), Vector3.ZERO, mat_skin)
+	# Sculpted neck is built inside char_head.glb under _head_pivot so 1st-person spectator hides head + neck + hat together
+	_neck_mesh = null
 
 	_head_pivot = Node3D.new()
 	_head_pivot.name = "HeadPivot"
 	_head_pivot.position = Vector3(0.0, 0.54, -0.015)
 	_torso_pivot.add_child(_head_pivot)
 
-	var head_mesh := CapsuleMesh.new()
-	head_mesh.radius = 0.105
-	head_mesh.height = 0.25
-	head_mesh.radial_segments = 18
-	_add_mesh(_head_pivot, "HeadMesh", head_mesh, Vector3(0.0, 0.10, 0.0), Vector3.ZERO, mat_skin)
-
-	var brow_mesh := BoxMesh.new()
-	brow_mesh.size = Vector3(0.13, 0.022, 0.036)
-	_add_mesh(_head_pivot, "BrowRidge", brow_mesh, Vector3(0.0, 0.136, -0.092), Vector3(8.0, 0.0, 0.0), mat_skin)
-
-	var nose_mesh := BoxMesh.new()
-	nose_mesh.size = Vector3(0.022, 0.042, 0.030)
-	_add_mesh(_head_pivot, "Nose", nose_mesh, Vector3(0.0, 0.094, -0.102), Vector3(-12.0, 0.0, 0.0), mat_skin)
-
-	var eye_mesh := SphereMesh.new()
-	eye_mesh.radius = 0.011
-	eye_mesh.height = 0.016
-	_add_mesh(_head_pivot, "EyeLeft", eye_mesh, Vector3(-0.036, 0.116, -0.094), Vector3.ZERO, mat_shadow_eye)
-	_add_mesh(_head_pivot, "EyeRight", eye_mesh, Vector3(0.036, 0.116, -0.094), Vector3.ZERO, mat_shadow_eye)
+	_attach_glb(_head_pivot, "HeadSculptGLB", MODEL_CHAR_HEAD, mat_map, true)
 
 	match style:
 		Style.FEDORA_DETECTIVE:
-			var brim := CylinderMesh.new()
-			brim.top_radius = 0.20
-			brim.bottom_radius = 0.21
-			brim.height = 0.014
-			brim.radial_segments = 24
-			_add_mesh(_head_pivot, "FedoraBrim", brim, Vector3(0.0, 0.180, -0.014), Vector3(11.0, 0.0, -3.0), mat_hat)
-			var crown := CylinderMesh.new()
-			crown.top_radius = 0.096
-			crown.bottom_radius = 0.118
-			crown.height = 0.115
-			crown.radial_segments = 20
-			_add_mesh(_head_pivot, "FedoraCrown", crown, Vector3(0.0, 0.236, -0.006), Vector3(11.0, 0.0, -3.0), mat_hat)
-			var ribbon := CylinderMesh.new()
-			ribbon.top_radius = 0.119
-			ribbon.bottom_radius = 0.121
-			ribbon.height = 0.022
-			ribbon.radial_segments = 20
-			_add_mesh(_head_pivot, "FedoraRibbon", ribbon, Vector3(0.0, 0.194, -0.010), Vector3(11.0, 0.0, -3.0), mat_accent)
-
+			_attach_glb(_head_pivot, "HatFedoraGLB", MODEL_HAT_FEDORA, mat_map, true)
 		Style.MASQUERADE_MASK:
-			var mask_bar := BoxMesh.new()
-			mask_bar.size = Vector3(0.178, 0.064, 0.044)
-			_add_mesh(_head_pivot, "NoirMask", mask_bar, Vector3(0.0, 0.118, -0.088), Vector3.ZERO, mat_mask)
-			var mask_trim := BoxMesh.new()
-			mask_trim.size = Vector3(0.184, 0.009, 0.048)
-			_add_mesh(_head_pivot, "MaskTrim", mask_trim, Vector3(0.0, 0.148, -0.088), Vector3.ZERO, mat_brass)
-			var hair := SphereMesh.new()
-			hair.radius = 0.114
-			hair.height = 0.165
-			_add_mesh(_head_pivot, "SlickHair", hair, Vector3(0.0, 0.165, 0.012), Vector3.ZERO, mat_hat)
-
+			_attach_glb(_head_pivot, "MaskNoirGLB", MODEL_MASK_NOIR, mat_map, true)
 		Style.FLATCAP_GLASSES:
-			var cap_top := CylinderMesh.new()
-			cap_top.top_radius = 0.138
-			cap_top.bottom_radius = 0.118
-			cap_top.height = 0.065
-			cap_top.radial_segments = 20
-			_add_mesh(_head_pivot, "FlatCapTop", cap_top, Vector3(0.0, 0.212, -0.012), Vector3(12.0, 0.0, 0.0), mat_hat)
-			var visor := BoxMesh.new()
-			visor.size = Vector3(0.142, 0.012, 0.088)
-			_add_mesh(_head_pivot, "FlatCapVisor", visor, Vector3(0.0, 0.178, -0.106), Vector3(16.0, 0.0, 0.0), mat_hat)
-
+			_attach_glb(_head_pivot, "HatFlatcapGLB", MODEL_HAT_FLATCAP, mat_map, true)
 		Style.BOWLER_MONOCLE:
-			var brim := CylinderMesh.new()
-			brim.top_radius = 0.155
-			brim.bottom_radius = 0.160
-			brim.height = 0.014
-			brim.radial_segments = 24
-			_add_mesh(_head_pivot, "BowlerBrim", brim, Vector3(0.0, 0.188, 0.0), Vector3(-2.0, 0.0, 0.0), mat_hat)
-			var dome := SphereMesh.new()
-			dome.radius = 0.118
-			dome.height = 0.21
-			_add_mesh(_head_pivot, "BowlerDome", dome, Vector3(0.0, 0.225, 0.0), Vector3.ZERO, mat_hat)
+			_attach_glb(_head_pivot, "HatBowlerGLB", MODEL_HAT_BOWLER, mat_map, true)
 
 	# Optional smoked brass-rimmed Noir glasses (can be combined with ANY hat style!)
 	if glasses_enabled:
-		var lens := CylinderMesh.new()
-		lens.top_radius = 0.029
-		lens.bottom_radius = 0.029
-		lens.height = 0.007
-		lens.radial_segments = 16
-		_add_mesh(_head_pivot, "LensLeft", lens, Vector3(-0.041, 0.116, -0.110), Vector3(90.0, 0.0, 0.0), mat_smoked_glass)
-		_add_mesh(_head_pivot, "LensRight", lens, Vector3(0.041, 0.116, -0.110), Vector3(90.0, 0.0, 0.0), mat_smoked_glass)
-		var rim := CylinderMesh.new()
-		rim.top_radius = 0.031
-		rim.bottom_radius = 0.031
-		rim.height = 0.004
-		rim.radial_segments = 16
-		_add_mesh(_head_pivot, "LensRimLeft", rim, Vector3(-0.041, 0.116, -0.108), Vector3(90.0, 0.0, 0.0), mat_brass)
-		_add_mesh(_head_pivot, "LensRimRight", rim, Vector3(0.041, 0.116, -0.108), Vector3(90.0, 0.0, 0.0), mat_brass)
-		var bridge := BoxMesh.new()
-		bridge.size = Vector3(0.030, 0.005, 0.005)
-		_add_mesh(_head_pivot, "GlassesBridge", bridge, Vector3(0.0, 0.118, -0.112), Vector3.ZERO, mat_brass)
+		_attach_glb(_head_pivot, "GlassesNoirGLB", MODEL_GLASSES_NOIR, mat_map, false)
 
 	# Compact 3D Billboard Speech Bubble above character head (above hats & clear of top HUD)
 	var speech_root := Node3D.new()
@@ -501,7 +467,7 @@ func _build_character() -> void:
 	_target_marker_root.add_child(_target_marker_label)
 
 
-func _build_articulated_arm(side: float, mat_coat: Material, mat_shirt: Material, mat_glove: Material) -> Dictionary:
+func _build_articulated_arm(side: float, mat_map: Dictionary) -> Dictionary:
 	var prefix: String = "Right" if side > 0.0 else "Left"
 
 	var shoulder_pivot := Node3D.new()
@@ -509,50 +475,21 @@ func _build_articulated_arm(side: float, mat_coat: Material, mat_shirt: Material
 	shoulder_pivot.position = Vector3(side * 0.22, 0.39, -0.015)
 	_torso_pivot.add_child(shoulder_pivot)
 
-	var shoulder_sphere := SphereMesh.new()
-	shoulder_sphere.radius = 0.064
-	shoulder_sphere.height = 0.128
-	shoulder_sphere.radial_segments = 14
-	shoulder_sphere.rings = 8
-	_add_mesh(shoulder_pivot, "%sShoulderSphere" % prefix, shoulder_sphere, Vector3.ZERO, Vector3.ZERO, mat_coat)
-
-	var upper_arm := CylinderMesh.new()
-	upper_arm.top_radius = 0.056
-	upper_arm.bottom_radius = 0.049
-	upper_arm.height = 0.27
-	upper_arm.radial_segments = 12
-	_add_mesh(shoulder_pivot, "%sUpperArmMesh" % prefix, upper_arm, Vector3(0.0, -0.13, 0.0), Vector3.ZERO, mat_coat)
+	# X-symmetric sculpted sleeve keeps strictly positive scale (zero inverted normals on Mobile Vulkan)
+	_attach_glb(shoulder_pivot, "%sUpperArmGLB" % prefix, MODEL_CHAR_UPPER_ARM, mat_map, true)
 
 	var elbow_pivot := Node3D.new()
 	elbow_pivot.name = "%sElbowPivot" % prefix
 	elbow_pivot.position = Vector3(0.0, -0.26, 0.0)
 	shoulder_pivot.add_child(elbow_pivot)
 
-	var elbow_sphere := SphereMesh.new()
-	elbow_sphere.radius = 0.052
-	elbow_sphere.height = 0.104
-	elbow_sphere.radial_segments = 14
-	elbow_sphere.rings = 8
-	_add_mesh(elbow_pivot, "%sElbowSphere" % prefix, elbow_sphere, Vector3.ZERO, Vector3.ZERO, mat_coat)
-
-	var forearm := CylinderMesh.new()
-	forearm.top_radius = 0.047
-	forearm.bottom_radius = 0.039
-	forearm.height = 0.243
-	forearm.radial_segments = 12
-	_add_mesh(elbow_pivot, "%sForearmMesh" % prefix, forearm, Vector3(0.0, -0.1165, 0.0), Vector3.ZERO, mat_coat)
+	# Includes integrated linen shirt cuff + 3 brass sleeve buttons
+	_attach_glb(elbow_pivot, "%sForearmGLB" % prefix, MODEL_CHAR_FOREARM, mat_map, true)
 
 	var wrist_pivot := Node3D.new()
 	wrist_pivot.name = "%sWristPivot" % prefix
 	wrist_pivot.position = Vector3(0.0, -0.24, 0.0)
 	elbow_pivot.add_child(wrist_pivot)
-
-	var shirt_cuff := CylinderMesh.new()
-	shirt_cuff.top_radius = 0.0355
-	shirt_cuff.bottom_radius = 0.0345
-	shirt_cuff.height = 0.028
-	shirt_cuff.radial_segments = 12
-	_add_mesh(wrist_pivot, "%sShirtCuff" % prefix, shirt_cuff, Vector3(0.0, -0.008, 0.0), Vector3.ZERO, mat_shirt)
 
 	var hand_root := Node3D.new()
 	hand_root.name = "%sHandRoot" % prefix
@@ -560,26 +497,8 @@ func _build_articulated_arm(side: float, mat_coat: Material, mat_shirt: Material
 	hand_root.scale = Vector3.ONE
 	wrist_pivot.add_child(hand_root)
 
-	var palm := SphereMesh.new()
-	palm.radius = 0.038
-	palm.height = 0.080
-	palm.radial_segments = 12
-	palm.rings = 8
-	var palm_mi := _add_mesh(hand_root, "%sPalmMesh" % prefix, palm, Vector3(0.0, 0.004, 0.0), Vector3.ZERO, mat_glove)
-	palm_mi.scale = Vector3(1.05, 1.0, 0.78)
-
-	var fingers := CapsuleMesh.new()
-	fingers.radius = 0.024
-	fingers.height = 0.068
-	fingers.radial_segments = 10
-	var fin_mi := _add_mesh(hand_root, "%sFingersMesh" % prefix, fingers, Vector3(0.0, -0.024, -0.012), Vector3.ZERO, mat_glove)
-	fin_mi.scale = Vector3(1.2, 1.0, 0.65)
-
-	var thumb := CapsuleMesh.new()
-	thumb.radius = 0.013
-	thumb.height = 0.045
-	thumb.radial_segments = 8
-	_add_mesh(hand_root, "%sThumbMesh" % prefix, thumb, Vector3(-side * 0.030, -0.002, -0.020), Vector3(24.0, 0.0, side * 26.0), mat_glove)
+	var hand_scene: PackedScene = MODEL_CHAR_HAND_RIGHT if side > 0.0 else MODEL_CHAR_HAND_LEFT
+	_attach_glb(hand_root, "%sHandGLB" % prefix, hand_scene, mat_map, true)
 
 	var socket: Node3D = null
 	if side > 0.0:

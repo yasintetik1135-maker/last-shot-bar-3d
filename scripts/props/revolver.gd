@@ -11,6 +11,13 @@ const CYLINDER_RADIUS: float = 0.0285
 const CYLINDER_LENGTH: float = 0.054
 const SOCKET_LOCAL_POS: Vector3 = Vector3(0.0, 0.062, -0.082)
 
+const MODEL_REVOLVER_BODY: PackedScene = preload("res://assets/models/revolver_body.glb")
+const MODEL_REVOLVER_CYLINDER: PackedScene = preload("res://assets/models/revolver_cylinder.glb")
+const MODEL_REVOLVER_CRANE: PackedScene = preload("res://assets/models/revolver_crane.glb")
+const MODEL_REVOLVER_HAMMER: PackedScene = preload("res://assets/models/revolver_hammer.glb")
+const MODEL_REVOLVER_TRIGGER: PackedScene = preload("res://assets/models/revolver_trigger.glb")
+const MODEL_REVOLVER_CARTRIDGE: PackedScene = preload("res://assets/models/revolver_cartridge.glb")
+
 const TEX_GUNMETAL_DIFF: Texture2D = preload("res://assets/textures/revolver/gunmetal_diff.jpg")
 const TEX_GUNMETAL_NOR: Texture2D = preload("res://assets/textures/revolver/gunmetal_nor.jpg")
 const TEX_GUNMETAL_ROUGH: Texture2D = preload("res://assets/textures/revolver/gunmetal_rough.jpg")
@@ -25,15 +32,14 @@ var current_chamber: int = 0
 var is_spinning: bool = false
 
 var _frame: Node3D
-var _barrel: Node3D
-var _grip: Node3D
 var _crane_pivot: Node3D
 var _cylinder_pivot: Node3D
 var _hammer_pivot: Node3D
 var _trigger_pivot: Node3D
 var _muzzle_point: Node3D
 var _muzzle_flash_light: OmniLight3D
-var _muzzle_flash_mesh: MeshInstance3D
+var _muzzle_flash_root: Node3D
+var _muzzle_flash_mat: StandardMaterial3D
 var _muzzle_smoke: GPUParticles3D
 var _muzzle_sparks: GPUParticles3D
 var _bullet_nodes: Array[Node3D] = []
@@ -47,9 +53,11 @@ var _mat_grip_checkered: StandardMaterial3D
 var _mat_brass: StandardMaterial3D
 var _mat_primer: StandardMaterial3D
 var _mat_copper_tip: StandardMaterial3D
+var _mat_map: Dictionary = {}
 
 var _spin_tween: Tween
 var _crane_tween: Tween
+var _flash_tween: Tween
 var _bullet_tweens: Array[Tween] = []
 
 
@@ -61,35 +69,35 @@ func _ready() -> void:
 
 
 func _create_materials() -> void:
-	# Satin blued gunmetal steel driven by CC0 512x512 metal PBR maps
+	# Rich blued gunmetal steel driven by CC0 512x512 metal PBR maps (catches warm bar rim light)
 	_mat_gunmetal = StandardMaterial3D.new()
-	_mat_gunmetal.albedo_color = Color(0.42, 0.46, 0.52)
+	_mat_gunmetal.albedo_color = Color(0.54, 0.58, 0.64)
 	_mat_gunmetal.albedo_texture = TEX_GUNMETAL_DIFF
-	_mat_gunmetal.metallic = 0.86
-	_mat_gunmetal.roughness = 0.42
+	_mat_gunmetal.metallic = 0.88
+	_mat_gunmetal.roughness = 0.34
 	_mat_gunmetal.roughness_texture = TEX_GUNMETAL_ROUGH
 	_mat_gunmetal.normal_enabled = true
 	_mat_gunmetal.normal_texture = TEX_GUNMETAL_NOR
-	_mat_gunmetal.normal_scale = 0.24
+	_mat_gunmetal.normal_scale = 0.22
 	_mat_gunmetal.uv1_scale = Vector3(3.0, 3.0, 1.0)
 
-	# Deeper blued steel for top rib, fluted underlug, trigger guard & grip straps
+	# Deeper blued steel for top rib, underlug, trigger guard & grip tang
 	_mat_gunmetal_dark = StandardMaterial3D.new()
-	_mat_gunmetal_dark.albedo_color = Color(0.24, 0.27, 0.32)
+	_mat_gunmetal_dark.albedo_color = Color(0.32, 0.36, 0.42)
 	_mat_gunmetal_dark.albedo_texture = TEX_GUNMETAL_DIFF
 	_mat_gunmetal_dark.metallic = 0.88
-	_mat_gunmetal_dark.roughness = 0.38
+	_mat_gunmetal_dark.roughness = 0.32
 	_mat_gunmetal_dark.roughness_texture = TEX_GUNMETAL_ROUGH
 	_mat_gunmetal_dark.normal_enabled = true
 	_mat_gunmetal_dark.normal_texture = TEX_GUNMETAL_NOR
-	_mat_gunmetal_dark.normal_scale = 0.28
+	_mat_gunmetal_dark.normal_scale = 0.26
 	_mat_gunmetal_dark.uv1_scale = Vector3(3.5, 3.5, 1.0)
 
-	# Satin brushed steel accents (hammer, trigger, ejector rod, rims, extractor star)
+	# Brushed satin steel accents (hammer, trigger, crane, ejector rod, extractor star)
 	_mat_steel_bright = StandardMaterial3D.new()
-	_mat_steel_bright.albedo_color = Color(0.56, 0.59, 0.64)
-	_mat_steel_bright.metallic = 0.85
-	_mat_steel_bright.roughness = 0.36
+	_mat_steel_bright.albedo_color = Color(0.68, 0.72, 0.78)
+	_mat_steel_bright.metallic = 0.88
+	_mat_steel_bright.roughness = 0.28
 	_mat_steel_bright.normal_enabled = true
 	_mat_steel_bright.normal_texture = TEX_GUNMETAL_NOR
 	_mat_steel_bright.normal_scale = 0.14
@@ -97,38 +105,41 @@ func _create_materials() -> void:
 
 	_mat_dark_bore = StandardMaterial3D.new()
 	_mat_dark_bore.albedo_color = Color(0.02, 0.018, 0.018)
-	_mat_dark_bore.metallic = 0.25
-	_mat_dark_bore.roughness = 0.90
+	_mat_dark_bore.metallic = 0.20
+	_mat_dark_bore.roughness = 0.92
 
-	# Rich walnut wood grain PBR maps for the single-piece sculpted grip
+	# Varnished walnut wood grain PBR maps for ergonomic curved grip
 	_mat_wood_grip = StandardMaterial3D.new()
-	_mat_wood_grip.albedo_color = Color(0.76, 0.56, 0.40)
+	_mat_wood_grip.albedo_color = Color(0.86, 0.60, 0.40)
 	_mat_wood_grip.albedo_texture = TEX_WALNUT_DIFF
 	_mat_wood_grip.metallic = 0.04
-	_mat_wood_grip.roughness = 0.46
+	_mat_wood_grip.roughness = 0.36
 	_mat_wood_grip.roughness_texture = TEX_WALNUT_ROUGH
+	_mat_wood_grip.clearcoat_enabled = true
+	_mat_wood_grip.clearcoat = 0.40
+	_mat_wood_grip.clearcoat_roughness = 0.24
 	_mat_wood_grip.normal_enabled = true
 	_mat_wood_grip.normal_texture = TEX_WALNUT_NOR
-	_mat_wood_grip.normal_scale = 0.35
+	_mat_wood_grip.normal_scale = 0.34
 	_mat_wood_grip.uv1_scale = Vector3(2.2, 2.2, 1.0)
 
-	# Darker tactile checkered-grain grip inlay panels for visual contrast
+	# Darker tactile checkered-grain grip side panels
 	_mat_grip_checkered = StandardMaterial3D.new()
-	_mat_grip_checkered.albedo_color = Color(0.50, 0.34, 0.22)
+	_mat_grip_checkered.albedo_color = Color(0.54, 0.36, 0.24)
 	_mat_grip_checkered.albedo_texture = TEX_WALNUT_DIFF
 	_mat_grip_checkered.metallic = 0.03
 	_mat_grip_checkered.roughness = 0.62
 	_mat_grip_checkered.roughness_texture = TEX_WALNUT_ROUGH
 	_mat_grip_checkered.normal_enabled = true
 	_mat_grip_checkered.normal_texture = TEX_WALNUT_NOR
-	_mat_grip_checkered.normal_scale = 0.65
+	_mat_grip_checkered.normal_scale = 0.68
 	_mat_grip_checkered.uv1_scale = Vector3(5.0, 5.0, 1.0)
 
-	# Bright gleaming brass for loaded cartridge rim & casing
+	# Bright gleaming brass for cartridge rim, casing & grip rivets
 	_mat_brass = StandardMaterial3D.new()
-	_mat_brass.albedo_color = Color(0.95, 0.76, 0.28)
+	_mat_brass.albedo_color = Color(0.96, 0.78, 0.30)
 	_mat_brass.metallic = 0.92
-	_mat_brass.roughness = 0.22
+	_mat_brass.roughness = 0.20
 
 	_mat_primer = StandardMaterial3D.new()
 	_mat_primer.albedo_color = Color(0.84, 0.56, 0.34)
@@ -136,275 +147,70 @@ func _create_materials() -> void:
 	_mat_primer.roughness = 0.28
 
 	_mat_copper_tip = StandardMaterial3D.new()
-	_mat_copper_tip.albedo_color = Color(0.78, 0.46, 0.24)
+	_mat_copper_tip.albedo_color = Color(0.80, 0.48, 0.24)
 	_mat_copper_tip.metallic = 0.84
 	_mat_copper_tip.roughness = 0.30
+
+	_mat_map = {
+		"MatGunmetal": _mat_gunmetal,
+		"MatGunmetalDark": _mat_gunmetal_dark,
+		"MatSteelBright": _mat_steel_bright,
+		"MatDarkBore": _mat_dark_bore,
+		"MatWalnut": _mat_wood_grip,
+		"MatWalnutCheckered": _mat_grip_checkered,
+		"MatBrass": _mat_brass,
+		"MatPrimer": _mat_primer,
+		"MatCopperTip": _mat_copper_tip,
+	}
+
+
+func _apply_revolver_materials(node: Node, cast_shadow: bool = true) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi.mesh != null:
+			var sc: int = mi.mesh.get_surface_count()
+			for s in range(sc):
+				var surf_mat: Material = mi.mesh.surface_get_material(s)
+				if surf_mat == null:
+					surf_mat = mi.get_active_material(s)
+				if surf_mat != null:
+					var mname: String = surf_mat.resource_name
+					if mname.contains("."):
+						mname = mname.split(".")[0]
+					if _mat_map.has(mname):
+						mi.set_surface_override_material(s, _mat_map[mname] as Material)
+	for child in node.get_children():
+		_apply_revolver_materials(child, cast_shadow)
+
+
+func _attach_glb(parent: Node3D, node_name: String, scene: PackedScene, cast_shadow: bool = true) -> Node3D:
+	var inst := scene.instantiate() as Node3D
+	inst.name = node_name
+	inst.scale = Vector3.ONE
+	_apply_revolver_materials(inst, cast_shadow)
+	parent.add_child(inst)
+	return inst
 
 
 func _build_revolver_hierarchy() -> void:
 	_frame = Node3D.new()
 	_frame.name = "Frame"
 	add_child(_frame)
-	_build_frame(_frame)
-
-	_barrel = Node3D.new()
-	_barrel.name = "Barrel"
-	add_child(_barrel)
-	_build_barrel(_barrel)
-
-	_grip = Node3D.new()
-	_grip.name = "Grip"
-	add_child(_grip)
-	_build_sculpted_grip(_grip)
+	_attach_glb(_frame, "RevolverBodyGLB", MODEL_REVOLVER_BODY, true)
 
 	_crane_pivot = Node3D.new()
 	_crane_pivot.name = "CranePivot"
 	_crane_pivot.position = Vector3(-0.016, -0.016, -0.010)
 	add_child(_crane_pivot)
-	_add_box(_crane_pivot, "CraneArm", Vector3(0.018, 0.030, 0.010), Vector3(0.008, 0.014, -0.029), Vector3(0.0, 0.0, -28.0), _mat_steel_bright)
+	_attach_glb(_crane_pivot, "RevolverCraneGLB", MODEL_REVOLVER_CRANE, true)
 
 	_cylinder_pivot = Node3D.new()
 	_cylinder_pivot.name = "CylinderPivot"
 	_cylinder_pivot.position = Vector3(0.016, 0.028, 0.0)
 	_crane_pivot.add_child(_cylinder_pivot)
-	_build_cylinder(_cylinder_pivot)
+	_attach_glb(_cylinder_pivot, "RevolverCylinderGLB", MODEL_REVOLVER_CYLINDER, true)
 
-	_hammer_pivot = Node3D.new()
-	_hammer_pivot.name = "HammerPivot"
-	_hammer_pivot.position = Vector3(0.0, 0.016, 0.040)
-	add_child(_hammer_pivot)
-	_build_hammer(_hammer_pivot)
-
-	_trigger_pivot = Node3D.new()
-	_trigger_pivot.name = "TriggerPivot"
-	_trigger_pivot.position = Vector3(0.0, -0.020, 0.012)
-	add_child(_trigger_pivot)
-	_build_trigger(_trigger_pivot)
-
-	_build_muzzle_fx()
-
-
-func _add_box(parent: Node3D, node_name: String, size: Vector3, pos: Vector3, rot_deg: Vector3, mat: Material) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.name = node_name
-	var mesh := BoxMesh.new()
-	mesh.size = size
-	mi.mesh = mesh
-	mi.material_override = mat
-	mi.position = pos
-	mi.rotation_degrees = rot_deg
-	parent.add_child(mi)
-	return mi
-
-
-func _add_cyl(parent: Node3D, node_name: String, top_r: float, bottom_r: float, height: float, radial_segs: int, pos: Vector3, rot_deg: Vector3, mat: Material) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.name = node_name
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = top_r
-	mesh.bottom_radius = bottom_r
-	mesh.height = height
-	mesh.radial_segments = radial_segs
-	mesh.rings = 1
-	mi.mesh = mesh
-	mi.material_override = mat
-	mi.position = pos
-	mi.rotation_degrees = rot_deg
-	parent.add_child(mi)
-	return mi
-
-
-func _build_frame(parent: Node3D) -> void:
-	# Top strap over cylinder
-	_add_box(parent, "TopStrap", Vector3(0.020, 0.008, 0.072), Vector3(0.0, 0.045, -0.006), Vector3.ZERO, _mat_gunmetal)
-	# Rear sight notch
-	_add_box(parent, "RearSightLeft", Vector3(0.0048, 0.0045, 0.012), Vector3(-0.006, 0.0505, 0.022), Vector3.ZERO, _mat_gunmetal_dark)
-	_add_box(parent, "RearSightRight", Vector3(0.0048, 0.0045, 0.012), Vector3(0.006, 0.0505, 0.022), Vector3.ZERO, _mat_gunmetal_dark)
-	# Bottom frame under cylinder
-	_add_box(parent, "BottomFrame", Vector3(0.020, 0.014, 0.066), Vector3(0.0, -0.021, -0.006), Vector3.ZERO, _mat_gunmetal)
-	# Front bridge (barrel mount)
-	_add_box(parent, "FrontBridge", Vector3(0.022, 0.064, 0.015), Vector3(0.0, 0.012, -0.046), Vector3.ZERO, _mat_gunmetal)
-	# Rear receiver body + machined sideplate
-	_add_box(parent, "ReceiverRear", Vector3(0.023, 0.062, 0.032), Vector3(0.0, 0.008, 0.034), Vector3.ZERO, _mat_gunmetal)
-	_add_box(parent, "SidePlate", Vector3(0.0246, 0.044, 0.024), Vector3(0.0, 0.004, 0.034), Vector3.ZERO, _mat_gunmetal_dark)
-	# Sculpted recoil shield & beveled collar behind cylinder
-	_add_cyl(parent, "RecoilShield", 0.0275, 0.0275, 0.007, 28, Vector3(0.0, 0.012, 0.021), Vector3(90.0, 0.0, 0.0), _mat_gunmetal)
-	_add_cyl(parent, "RecoilShieldCollar", 0.0252, 0.0282, 0.004, 28, Vector3(0.0, 0.012, 0.025), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
-	# Firing pin bushing
-	_add_cyl(parent, "FiringPinBushing", 0.0038, 0.0038, 0.008, 12, Vector3(0.0, 0.0275, 0.021), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	# Cylinder release thumb latch
-	_add_box(parent, "CylinderLatch", Vector3(0.0048, 0.011, 0.016), Vector3(-0.0135, 0.018, 0.034), Vector3.ZERO, _mat_steel_bright)
-	# Crane / Yoke hinge
-	_add_cyl(parent, "CraneHinge", 0.0055, 0.0055, 0.020, 12, Vector3(-0.011, -0.014, -0.035), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	# Steel backstrap & frontstrap framing the walnut grip
-	_add_box(parent, "GripBackStrap", Vector3(0.012, 0.118, 0.007), Vector3(0.0, -0.052, 0.088), Vector3(-30.0, 0.0, 0.0), _mat_gunmetal_dark)
-	_add_box(parent, "GripFrontStrap", Vector3(0.012, 0.105, 0.006), Vector3(0.0, -0.054, 0.052), Vector3(-29.0, 0.0, 0.0), _mat_gunmetal_dark)
-	# Smooth curved trigger guard (TorusMesh segment / clean ring)
-	var tg := MeshInstance3D.new()
-	tg.name = "TriggerGuardLoop"
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.0185
-	torus.outer_radius = 0.0225
-	torus.rings = 24
-	torus.ring_segments = 10
-	tg.mesh = torus
-	tg.material_override = _mat_gunmetal_dark
-	tg.position = Vector3(0.0, -0.030, 0.008)
-	tg.rotation_degrees = Vector3(0.0, 0.0, 90.0)
-	tg.scale = Vector3(0.95, 0.55, 1.15)
-	parent.add_child(tg)
-	# Decorative sideplate screws (3 flush machined heads)
-	_add_cyl(parent, "SideScrew1", 0.0026, 0.0026, 0.0262, 10, Vector3(0.0, 0.006, 0.031), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
-	_add_cyl(parent, "SideScrew2", 0.0023, 0.0023, 0.0262, 10, Vector3(0.0, -0.012, 0.042), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
-	_add_cyl(parent, "SideScrew3", 0.0022, 0.0022, 0.0262, 10, Vector3(0.0, 0.020, 0.041), Vector3(0.0, 0.0, 90.0), _mat_steel_bright)
-
-
-func _build_barrel(parent: Node3D) -> void:
-	# Chamfered barrel-to-frame forcing cone collar
-	_add_cyl(parent, "ForcingConeCollar", 0.0138, 0.0156, 0.012, 20, Vector3(0.0, 0.0275, -0.056), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
-	# Main heavy barrel aligned with -Z
-	_add_cyl(parent, "BarrelTube", 0.0122, 0.0132, 0.138, 22, Vector3(0.0, 0.0275, -0.120), Vector3(90.0, 0.0, 0.0), _mat_gunmetal)
-	# Polished muzzle crown & recessed chamfer bevel
-	_add_cyl(parent, "MuzzleCrownBevel", 0.0124, 0.0130, 0.005, 22, Vector3(0.0, 0.0275, -0.1865), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
-	_add_cyl(parent, "MuzzleCrown", 0.0112, 0.0123, 0.0045, 22, Vector3(0.0, 0.0275, -0.190), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	# Deep dark muzzle bore
-	_add_cyl(parent, "MuzzleBore", 0.0060, 0.0060, 0.012, 16, Vector3(0.0, 0.0275, -0.187), Vector3(90.0, 0.0, 0.0), _mat_dark_bore)
-	# Full-length ventilated top rib with crisp bridge posts
-	_add_box(parent, "TopRib", Vector3(0.010, 0.0065, 0.134), Vector3(0.0, 0.0425, -0.118), Vector3.ZERO, _mat_gunmetal_dark)
-	for i in range(4):
-		var z_vent: float = -0.072 - float(i) * 0.027
-		_add_box(parent, "RibVent_%d" % i, Vector3(0.0112, 0.0036, 0.013), Vector3(0.0, 0.039, z_vent), Vector3.ZERO, _mat_dark_bore)
-	# Tapered under-barrel lug & ejector rod shroud
-	_add_box(parent, "UnderLug", Vector3(0.0124, 0.016, 0.116), Vector3(0.0, 0.012, -0.109), Vector3.ZERO, _mat_gunmetal_dark)
-	_add_box(parent, "UnderLugStep", Vector3(0.0142, 0.0055, 0.098), Vector3(0.0, 0.019, -0.100), Vector3.ZERO, _mat_gunmetal)
-	_add_cyl(parent, "EjectorRod", 0.0036, 0.0036, 0.092, 12, Vector3(0.0, 0.011, -0.096), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	_add_cyl(parent, "EjectorTip", 0.0052, 0.0050, 0.010, 12, Vector3(0.0, 0.011, -0.143), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	_add_cyl(parent, "EjectorKnurlRing", 0.0056, 0.0056, 0.0035, 12, Vector3(0.0, 0.011, -0.145), Vector3(90.0, 0.0, 0.0), _mat_gunmetal_dark)
-	# Ramped front sight + brass bead
-	_add_box(parent, "FrontSightBase", Vector3(0.0046, 0.0115, 0.022), Vector3(0.0, 0.0495, -0.174), Vector3(-14.0, 0.0, 0.0), _mat_gunmetal_dark)
-	_add_box(parent, "FrontSightBead", Vector3(0.0050, 0.0042, 0.0042), Vector3(0.0, 0.0535, -0.165), Vector3.ZERO, _mat_brass)
-
-
-func _build_sculpted_grip(parent: Node3D) -> void:
-	# Single-piece lofted ergonomic walnut grip mesh (no stacked boxes!)
-	var rings_data: Array[Dictionary] = [
-		{"center": Vector3(0.0, -0.006, 0.046), "rx": 0.0125, "rz": 0.0155, "tilt": -0.25},
-		{"center": Vector3(0.0, -0.026, 0.056), "rx": 0.0135, "rz": 0.0170, "tilt": -0.40},
-		{"center": Vector3(0.0, -0.048, 0.068), "rx": 0.0145, "rz": 0.0185, "tilt": -0.48},
-		{"center": Vector3(0.0, -0.072, 0.083), "rx": 0.0155, "rz": 0.0205, "tilt": -0.52},
-		{"center": Vector3(0.0, -0.094, 0.099), "rx": 0.0165, "rz": 0.0220, "tilt": -0.50},
-		{"center": Vector3(0.0, -0.104, 0.106), "rx": 0.0130, "rz": 0.0180, "tilt": -0.46},
-	]
-	var segs: int = 16
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	var ring_verts: Array[Array] = []
-	for r_idx in range(rings_data.size()):
-		var rd: Dictionary = rings_data[r_idx]
-		var center: Vector3 = rd["center"]
-		var rx: float = rd["rx"]
-		var rz: float = rd["rz"]
-		var tilt: float = rd["tilt"]
-		var verts: Array[Vector3] = []
-		for s in range(segs):
-			var a: float = float(s) * TAU / float(segs)
-			var lx: float = cos(a) * rx
-			var lz: float = sin(a) * rz
-			# Apply slight ergonomic pitch tilt to cross-section
-			var vy: float = center.y + lz * sin(tilt)
-			var vz: float = center.z + lz * cos(tilt)
-			verts.append(Vector3(center.x + lx, vy, vz))
-		ring_verts.append(verts)
-
-	# Loft quads between consecutive rings
-	for r_idx in range(ring_verts.size() - 1):
-		var v_top: float = float(r_idx) / float(ring_verts.size() - 1)
-		var v_bot: float = float(r_idx + 1) / float(ring_verts.size() - 1)
-		for s in range(segs):
-			var s_next: int = (s + 1) % segs
-			var u0: float = float(s) / float(segs)
-			var u1: float = float(s + 1) / float(segs)
-			var p00: Vector3 = ring_verts[r_idx][s]
-			var p10: Vector3 = ring_verts[r_idx][s_next]
-			var p01: Vector3 = ring_verts[r_idx + 1][s]
-			var p11: Vector3 = ring_verts[r_idx + 1][s_next]
-
-			st.set_uv(Vector2(u0, v_top))
-			st.add_vertex(p00)
-			st.set_uv(Vector2(u0, v_bot))
-			st.add_vertex(p01)
-			st.set_uv(Vector2(u1, v_bot))
-			st.add_vertex(p11)
-
-			st.set_uv(Vector2(u0, v_top))
-			st.add_vertex(p00)
-			st.set_uv(Vector2(u1, v_bot))
-			st.add_vertex(p11)
-			st.set_uv(Vector2(u1, v_top))
-			st.add_vertex(p10)
-
-	# Cap the bottom butt smoothly
-	var bot_ring: Array = ring_verts[ring_verts.size() - 1]
-	var bot_center: Vector3 = rings_data[rings_data.size() - 1]["center"] + Vector3(0.0, -0.004, 0.002)
-	for s in range(segs):
-		var s_next: int = (s + 1) % segs
-		st.set_uv(Vector2(0.5, 1.0))
-		st.add_vertex(bot_center)
-		st.set_uv(Vector2(0.0, 1.0))
-		st.add_vertex(bot_ring[s_next])
-		st.set_uv(Vector2(1.0, 1.0))
-		st.add_vertex(bot_ring[s])
-
-	st.generate_normals()
-	var grip_mesh: ArrayMesh = st.commit()
-
-	var grip_mi := MeshInstance3D.new()
-	grip_mi.name = "SculptedWalnutGrip"
-	grip_mi.mesh = grip_mesh
-	grip_mi.material_override = _mat_wood_grip
-	parent.add_child(grip_mi)
-
-	# Tactile darker checkered walnut side inlay panels
-	_add_box(parent, "GripInlayL", Vector3(0.003, 0.056, 0.022), Vector3(-0.0142, -0.058, 0.075), Vector3(-30.0, 0.0, 0.0), _mat_grip_checkered)
-	_add_box(parent, "GripInlayR", Vector3(0.003, 0.056, 0.022), Vector3(0.0142, -0.058, 0.075), Vector3(-30.0, 0.0, 0.0), _mat_grip_checkered)
-
-	# Gleaming steel butt cap closing base of grip
-	var butt_cap := _add_cyl(parent, "GripButtCap", 0.0155, 0.0142, 0.006, 16, Vector3(0.0, -0.107, 0.108), Vector3(-26.0, 0.0, 0.0), _mat_gunmetal_dark)
-	butt_cap.scale = Vector3(0.88, 1.0, 1.18)
-
-	# Subtle brass side medallions & recessed brass grip screw
-	_add_cyl(parent, "BrassMedallionL", 0.0048, 0.0048, 0.0022, 14, Vector3(-0.0152, -0.044, 0.066), Vector3(0.0, 0.0, 90.0), _mat_brass)
-	_add_cyl(parent, "BrassMedallionR", 0.0048, 0.0048, 0.0022, 14, Vector3(0.0152, -0.044, 0.066), Vector3(0.0, 0.0, 90.0), _mat_brass)
-	_add_cyl(parent, "GripScrewBrass", 0.0028, 0.0028, 0.032, 10, Vector3(0.0, -0.068, 0.081), Vector3(0.0, 0.0, 90.0), _mat_brass)
-
-
-func _build_cylinder(parent: Node3D) -> void:
-	# Clean solid chamfered gunmetal cylinder (NO protruding flute pipes!)
-	_add_cyl(parent, "CylinderBody", CYLINDER_RADIUS, CYLINDER_RADIUS, CYLINDER_LENGTH - 0.003, 36, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_gunmetal)
-	# Subtle beveled front & rear steel collars
-	_add_cyl(parent, "CylinderBevelFront", CYLINDER_RADIUS - 0.0018, CYLINDER_RADIUS, 0.002, 36, Vector3(0.0, 0.0, -(CYLINDER_LENGTH * 0.5 - 0.0008)), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	_add_cyl(parent, "CylinderBevelRear", CYLINDER_RADIUS, CYLINDER_RADIUS - 0.0018, 0.002, 36, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.5 - 0.0008), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	# Center arbor pin & 6-tooth rear extractor star
-	_add_cyl(parent, "CenterArbor", 0.0045, 0.0045, CYLINDER_LENGTH + 0.006, 12, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-	for s_i in range(CHAMBER_COUNT):
-		var sa: float = float(s_i) * CHAMBER_STEP_RAD + CHAMBER_STEP_RAD * 0.5
-		var sx: float = sin(sa) * 0.0062
-		var sy: float = cos(sa) * 0.0062
-		var tooth := _add_box(parent, "ExtractorStar_%d" % s_i, Vector3(0.0024, 0.0065, 0.0018), Vector3(sx, sy, CYLINDER_LENGTH * 0.5 + 0.0014), Vector3(0.0, 0.0, -rad_to_deg(sa)), _mat_steel_bright)
-		tooth.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-	# 6 subtle flush dark-blued indexing flutes along the cylinder exterior (inset, NOT protruding)
-	for i in range(CHAMBER_COUNT):
-		var groove_angle: float = float(i) * CHAMBER_STEP_RAD + CHAMBER_STEP_RAD * 0.5
-		var gx: float = sin(groove_angle) * (CYLINDER_RADIUS - 0.0006)
-		var gy: float = cos(groove_angle) * (CYLINDER_RADIUS - 0.0006)
-		var groove := _add_box(parent, "CylinderGroove_%d" % i, Vector3(0.0042, 0.0018, CYLINDER_LENGTH * 0.64), Vector3(gx, gy, -0.001), Vector3(0.0, 0.0, -rad_to_deg(groove_angle)), _mat_gunmetal_dark)
-		groove.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var notch := _add_box(parent, "CylinderStopNotch_%d" % i, Vector3(0.0028, 0.0015, 0.0055), Vector3(gx, gy, 0.016), Vector3(0.0, 0.0, -rad_to_deg(groove_angle)), _mat_dark_bore)
-		notch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-	# 6 cleanly recessed bullet chambers inside the cylinder faces
 	_bullet_nodes.clear()
 	for i in range(CHAMBER_COUNT):
 		var angle: float = float(i) * CHAMBER_STEP_RAD
@@ -414,40 +220,51 @@ func _build_cylinder(parent: Node3D) -> void:
 		var chamber_root := Node3D.new()
 		chamber_root.name = "Chamber_%d" % i
 		chamber_root.position = Vector3(cx, cy, 0.0)
-		parent.add_child(chamber_root)
+		_cylinder_pivot.add_child(chamber_root)
 
-		# Flush bright steel chamber lip on rear & front faces
-		_add_cyl(chamber_root, "ChamberLipRear", 0.0059, 0.0059, 0.0008, 16, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.5), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-		_add_cyl(chamber_root, "ChamberLipFront", 0.0059, 0.0059, 0.0008, 16, Vector3(0.0, 0.0, -CYLINDER_LENGTH * 0.5), Vector3(90.0, 0.0, 0.0), _mat_steel_bright)
-		# Dark matte recessed chamber bore (flush, zero protrusion)
-		_add_cyl(chamber_root, "ChamberBore", 0.0052, 0.0052, CYLINDER_LENGTH + 0.0012, 16, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_dark_bore)
-
-		# Loaded brass cartridge (only visible in loaded chamber)
-		var bullet := Node3D.new()
-		bullet.name = "BrassCartridge_%d" % i
-		chamber_root.add_child(bullet)
-		# Gleaming yellow brass casing body so cartridge visibly slides in during reload
-		_add_cyl(bullet, "BrassCasing", 0.0049, 0.0050, CYLINDER_LENGTH * 0.82, 14, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_brass)
-		# Gleaming yellow brass rim seated cleanly at rear face
-		_add_cyl(bullet, "BrassRim", 0.0057, 0.0057, 0.0016, 18, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.5 + 0.0008), Vector3(90.0, 0.0, 0.0), _mat_brass)
-		# Center primer dot on rear brass face
-		_add_cyl(bullet, "Primer", 0.0023, 0.0023, 0.0019, 12, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.5 + 0.0009), Vector3(90.0, 0.0, 0.0), _mat_primer)
-		# Copper-jacketed bullet nose seated just inside front bore
-		_add_cyl(bullet, "BulletNose", 0.0022, 0.0049, 0.009, 14, Vector3(0.0, 0.0, -CYLINDER_LENGTH * 0.5 + 0.004), Vector3(90.0, 0.0, 0.0), _mat_copper_tip)
-
+		var bullet := _attach_glb(chamber_root, "BrassCartridge_%d" % i, MODEL_REVOLVER_CARTRIDGE, false)
 		_bullet_nodes.append(bullet)
 
+	_hammer_pivot = Node3D.new()
+	_hammer_pivot.name = "HammerPivot"
+	_hammer_pivot.position = Vector3(0.0, 0.016, 0.040)
+	add_child(_hammer_pivot)
+	_attach_glb(_hammer_pivot, "RevolverHammerGLB", MODEL_REVOLVER_HAMMER, true)
 
-func _build_hammer(parent: Node3D) -> void:
-	_add_box(parent, "HammerBody", Vector3(0.0075, 0.025, 0.013), Vector3(0.0, 0.012, 0.004), Vector3(-16.0, 0.0, 0.0), _mat_steel_bright)
-	_add_box(parent, "HammerNose", Vector3(0.0042, 0.0065, 0.009), Vector3(0.0, 0.014, -0.005), Vector3(8.0, 0.0, 0.0), _mat_steel_bright)
-	_add_box(parent, "HammerSpur", Vector3(0.0085, 0.0055, 0.017), Vector3(0.0, 0.026, 0.013), Vector3(24.0, 0.0, 0.0), _mat_steel_bright)
-	_add_box(parent, "HammerKnurl", Vector3(0.0090, 0.0022, 0.008), Vector3(0.0, 0.0295, 0.015), Vector3(24.0, 0.0, 0.0), _mat_gunmetal_dark)
+	_trigger_pivot = Node3D.new()
+	_trigger_pivot.name = "TriggerPivot"
+	_trigger_pivot.position = Vector3(0.0, -0.020, 0.012)
+	add_child(_trigger_pivot)
+	_attach_glb(_trigger_pivot, "RevolverTriggerGLB", MODEL_REVOLVER_TRIGGER, true)
+
+	_build_muzzle_fx()
 
 
-func _build_trigger(parent: Node3D) -> void:
-	_add_box(parent, "TriggerUpper", Vector3(0.005, 0.015, 0.0045), Vector3(0.0, -0.008, -0.001), Vector3(-12.0, 0.0, 0.0), _mat_steel_bright)
-	_add_box(parent, "TriggerTip", Vector3(0.005, 0.010, 0.0045), Vector3(0.0, -0.017, -0.005), Vector3(26.0, 0.0, 0.0), _mat_steel_bright)
+func _create_muzzle_flash_texture() -> ImageTexture:
+	var size: int = 64
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
+	var half: float = float(size) * 0.5
+	for py in range(size):
+		for px in range(size):
+			var u: float = (float(px) + 0.5 - half) / half
+			var v: float = (float(py) + 0.5 - half) / half
+			var dist: float = sqrt(u * u + v * v)
+			if dist >= 0.98:
+				img.set_pixel(px, py, Color(0.0, 0.0, 0.0, 0.0))
+				continue
+			var ang: float = atan2(v, u)
+			# Multi-lobed soft starburst profile with gentle edge feathering (zero hard quad edges)
+			var rays: float = 0.72 + 0.28 * pow(absf(cos(ang * 3.0)), 1.6)
+			rays *= 0.85 + 0.15 * sin(ang * 5.0 + 0.7)
+			var norm_r: float = clampf(dist / maxf(rays, 0.25), 0.0, 1.0)
+			var core: float = pow(1.0 - norm_r, 2.8)
+			var rim_fade: float = pow(clampf(1.0 - dist, 0.0, 1.0), 1.7)
+			var alpha: float = clampf(core * 1.15 * rim_fade, 0.0, 1.0)
+			# Warm white-gold core -> vivid amber-orange outer tips
+			var t_col: float = clampf(norm_r * 1.35, 0.0, 1.0)
+			var col := Color(1.0, 0.92, 0.58, alpha).lerp(Color(1.0, 0.44, 0.08, alpha), t_col)
+			img.set_pixel(px, py, col)
+	return ImageTexture.create_from_image(img)
 
 
 func _build_muzzle_fx() -> void:
@@ -456,37 +273,56 @@ func _build_muzzle_fx() -> void:
 	_muzzle_point.position = Vector3(0.0, 0.0275, -0.198)
 	add_child(_muzzle_point)
 
-	# Instant bright muzzle flash OmniLight3D (off until live shot)
+	# Cinematic warm golden muzzle light (no blinding white blowout)
 	_muzzle_flash_light = OmniLight3D.new()
 	_muzzle_flash_light.name = "MuzzleFlashLight"
-	_muzzle_flash_light.light_color = Color(1.0, 0.76, 0.35)
+	_muzzle_flash_light.light_color = Color(1.0, 0.62, 0.22)
 	_muzzle_flash_light.light_energy = 0.0
-	_muzzle_flash_light.omni_range = 4.5
+	_muzzle_flash_light.omni_range = 2.6
 	_muzzle_flash_light.shadow_enabled = false
 	_muzzle_point.add_child(_muzzle_flash_light)
 
-	# Prominent glowing muzzle flame starburst (visible 0.18-0.22s on live shot)
-	_muzzle_flash_mesh = MeshInstance3D.new()
-	_muzzle_flash_mesh.name = "MuzzleFlashCore"
-	var cone := CylinderMesh.new()
-	cone.top_radius = 0.008
-	cone.bottom_radius = 0.055
-	cone.height = 0.15
-	cone.radial_segments = 12
-	_muzzle_flash_mesh.mesh = cone
-	_muzzle_flash_mesh.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	_muzzle_flash_mesh.position = Vector3(0.0, 0.0, -0.075)
-	var flash_mat := StandardMaterial3D.new()
-	flash_mat.albedo_color = Color(1.0, 0.94, 0.68)
-	flash_mat.emission_enabled = true
-	flash_mat.emission = Color(1.0, 0.72, 0.22)
-	flash_mat.emission_energy_multiplier = 10.0
-	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	flash_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_muzzle_flash_mesh.material_override = flash_mat
-	_muzzle_flash_mesh.visible = false
-	_muzzle_flash_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_muzzle_point.add_child(_muzzle_flash_mesh)
+	# Semi-transparent soft-feathered additive starburst flame (3 crossed axial fins + 1 front starburst)
+	_muzzle_flash_root = Node3D.new()
+	_muzzle_flash_root.name = "MuzzleFlashRoot"
+	_muzzle_flash_root.visible = false
+	_muzzle_point.add_child(_muzzle_flash_root)
+
+	_muzzle_flash_mat = StandardMaterial3D.new()
+	_muzzle_flash_mat.albedo_texture = _create_muzzle_flash_texture()
+	_muzzle_flash_mat.albedo_color = Color(1.0, 0.88, 0.58, 0.92)
+	_muzzle_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_muzzle_flash_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_muzzle_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_muzzle_flash_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_muzzle_flash_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+	var fin_mesh := QuadMesh.new()
+	fin_mesh.size = Vector2(0.13, 0.072)
+	for fin_idx in range(3):
+		var fin_holder := Node3D.new()
+		fin_holder.name = "FlashFinHolder_%d" % fin_idx
+		fin_holder.rotation_degrees = Vector3(0.0, 0.0, float(fin_idx) * 60.0)
+		_muzzle_flash_root.add_child(fin_holder)
+
+		var fin_mi := MeshInstance3D.new()
+		fin_mi.name = "FlashFin_%d" % fin_idx
+		fin_mi.mesh = fin_mesh
+		fin_mi.material_override = _muzzle_flash_mat
+		fin_mi.position = Vector3(0.0, 0.0, -0.052)
+		fin_mi.rotation_degrees = Vector3(0.0, 90.0, 0.0)
+		fin_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fin_holder.add_child(fin_mi)
+
+	var front_mesh := QuadMesh.new()
+	front_mesh.size = Vector2(0.088, 0.088)
+	var front_mi := MeshInstance3D.new()
+	front_mi.name = "FlashFrontStar"
+	front_mi.mesh = front_mesh
+	front_mi.material_override = _muzzle_flash_mat
+	front_mi.position = Vector3(0.0, 0.0, -0.010)
+	front_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_muzzle_flash_root.add_child(front_mi)
 
 	# Prominent rising gray gunpowder smoke plume
 	_muzzle_smoke = GPUParticles3D.new()
@@ -539,11 +375,11 @@ func _build_muzzle_fx() -> void:
 	_muzzle_smoke.draw_pass_1 = quad
 	_muzzle_point.add_child(_muzzle_smoke)
 
-	# Hot orange-gold muzzle spark burst
+	# Crisp warm orange-gold muzzle spark burst
 	_muzzle_sparks = GPUParticles3D.new()
 	_muzzle_sparks.name = "MuzzleSparks"
-	_muzzle_sparks.amount = 22
-	_muzzle_sparks.lifetime = 0.32
+	_muzzle_sparks.amount = 24
+	_muzzle_sparks.lifetime = 0.24
 	_muzzle_sparks.one_shot = true
 	_muzzle_sparks.explosiveness = 0.96
 	_muzzle_sparks.emitting = false
@@ -551,25 +387,27 @@ func _build_muzzle_fx() -> void:
 
 	var spark_proc := ParticleProcessMaterial.new()
 	spark_proc.direction = Vector3(0.0, 0.05, -1.0)
-	spark_proc.spread = 38.0
-	spark_proc.gravity = Vector3(0.0, -3.5, 0.0)
-	spark_proc.initial_velocity_min = 1.6
-	spark_proc.initial_velocity_max = 4.2
-	spark_proc.scale_min = 0.6
-	spark_proc.scale_max = 1.4
-	spark_proc.color = Color(1.0, 0.78, 0.28, 1.0)
+	spark_proc.spread = 36.0
+	spark_proc.gravity = Vector3(0.0, -3.8, 0.0)
+	spark_proc.initial_velocity_min = 1.9
+	spark_proc.initial_velocity_max = 4.6
+	spark_proc.scale_min = 0.55
+	spark_proc.scale_max = 1.25
+	spark_proc.color = Color(1.0, 0.72, 0.24, 1.0)
 	_muzzle_sparks.process_material = spark_proc
 
 	var spark_mat := StandardMaterial3D.new()
-	spark_mat.albedo_color = Color(1.0, 0.85, 0.38)
+	spark_mat.albedo_color = Color(1.0, 0.80, 0.34, 0.96)
+	spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	spark_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	spark_mat.emission_enabled = true
-	spark_mat.emission = Color(1.0, 0.68, 0.18)
-	spark_mat.emission_energy_multiplier = 6.0
+	spark_mat.emission = Color(1.0, 0.58, 0.14)
+	spark_mat.emission_energy_multiplier = 3.2
 	spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 
 	var spark_quad := QuadMesh.new()
-	spark_quad.size = Vector2(0.016, 0.016)
+	spark_quad.size = Vector2(0.011, 0.011)
 	spark_quad.material = spark_mat
 	_muzzle_sparks.draw_pass_1 = spark_quad
 	_muzzle_point.add_child(_muzzle_sparks)
@@ -698,8 +536,7 @@ func spawn_ejecting_spent_shell(chamber_idx: int, table_top_y: float = 0.82) -> 
 	shell.global_position = start_pos
 	shell.global_basis = start_xf.basis.orthonormalized().scaled(Vector3.ONE * heroic_scale)
 
-	_add_cyl(shell, "Casing", 0.0049, 0.0050, CYLINDER_LENGTH * 0.80, 10, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), _mat_brass)
-	_add_cyl(shell, "Rim", 0.0057, 0.0057, 0.0018, 10, Vector3(0.0, 0.0, CYLINDER_LENGTH * 0.40), Vector3(90.0, 0.0, 0.0), _mat_brass)
+	_attach_glb(shell, "SpentCartridgeGLB", MODEL_REVOLVER_CARTRIDGE, false)
 
 	var side_dir: Vector3 = Vector3(rear_dir.x, 0.0, rear_dir.z)
 	if side_dir.length_squared() < 0.001:
@@ -791,19 +628,33 @@ func play_dry_fire() -> void:
 
 func play_live_shot() -> void:
 	play_dry_fire()
-	if _muzzle_flash_light and _muzzle_flash_mesh:
-		_muzzle_flash_mesh.visible = true
-		_muzzle_flash_mesh.scale = Vector3.ONE * 1.45
-		_muzzle_flash_light.light_energy = 32.0
-		var flash_tw := create_tween()
-		flash_tw.tween_interval(0.06)
-		flash_tw.set_parallel(true)
-		flash_tw.tween_property(_muzzle_flash_light, "light_energy", 0.0, 0.18) \
-			.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-		flash_tw.tween_property(_muzzle_flash_mesh, "scale", Vector3.ONE * 0.15, 0.15) \
+	if _muzzle_flash_light and _muzzle_flash_root and _muzzle_flash_mat:
+		if _flash_tween and _flash_tween.is_valid():
+			_flash_tween.kill()
+		_muzzle_flash_root.visible = true
+		_muzzle_flash_root.rotation.z = randf() * TAU
+		_muzzle_flash_root.scale = Vector3.ONE * 0.45
+		_muzzle_flash_mat.albedo_color = Color(1.0, 0.88, 0.58, 0.92)
+		_muzzle_flash_light.light_energy = 5.5
+		_flash_tween = create_tween()
+		# Phase 1: fast radial flash pop (0.025s)
+		_flash_tween.set_parallel(true)
+		_flash_tween.tween_property(_muzzle_flash_root, "scale", Vector3.ONE * 1.15, 0.025) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		flash_tw.chain().tween_callback(func() -> void:
-			_muzzle_flash_mesh.visible = false
+		_flash_tween.tween_property(_muzzle_flash_light, "light_energy", 2.8, 0.025) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		# Phase 2: rapid shrink & soft fadeout
+		_flash_tween.chain().set_parallel(true)
+		_flash_tween.tween_property(_muzzle_flash_root, "scale", Vector3.ONE * 0.60, 0.055) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		_flash_tween.tween_property(_muzzle_flash_mat, "albedo_color:a", 0.0, 0.055) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		_flash_tween.tween_property(_muzzle_flash_light, "light_energy", 0.0, 0.065) \
+			.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+		# Phase 3: hide root
+		_flash_tween.chain().tween_callback(func() -> void:
+			if _muzzle_flash_root:
+				_muzzle_flash_root.visible = false
 		)
 	if _muzzle_smoke:
 		_muzzle_smoke.restart()

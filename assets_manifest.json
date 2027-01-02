@@ -1,7 +1,7 @@
 {
-  "version": "0.5.0-3d-props-upgrade",
-  "license_summary": "CC0-1.0 Public Domain (Poly Haven + custom sculpted GLB props)",
-  "total_assets_mb": 6.02,
+  "version": "0.5.1-3d-characters-revolver",
+  "license_summary": "CC0-1.0 Public Domain (Poly Haven + custom sculpted Blender 4.0.2 GLB models)",
+  "total_assets_mb": 7.63,
   "models": [
     {
       "file": "assets/models/bar_table.glb",
@@ -165,6 +165,232 @@
         0.0212,
         -0.0503
       ]
+    },
+    {
+      "file": "assets/models/char_pelvis.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1124,
+      "size_kb": 37.4,
+      "materials": [
+        "MatCoat",
+        "MatGlove",
+        "MatBrass"
+      ],
+      "notes": "Seated coat pelvis, thighs, belt & brass buckle"
+    },
+    {
+      "file": "assets/models/char_torso.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 3682,
+      "size_kb": 122.1,
+      "materials": [
+        "MatCoat",
+        "MatShirt",
+        "MatAccent",
+        "MatCoatTrim",
+        "MatBrass"
+      ],
+      "notes": "Tailored double-breasted suit jacket, Boolean V-opening, shawl lapel, shirt, tie & brass buttons"
+    },
+    {
+      "file": "assets/models/char_head.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 5408,
+      "size_kb": 155.7,
+      "materials": [
+        "MatSkin",
+        "MatSkinShadow",
+        "MatEye",
+        "MatHat"
+      ],
+      "notes": "Chiseled stylized Noir head, neck, brow overhang, nose, ears, glossy eyes & contoured hair"
+    },
+    {
+      "file": "assets/models/hat_fedora.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1908,
+      "size_kb": 56.7,
+      "materials": [
+        "MatHat",
+        "MatAccent"
+      ],
+      "notes": "Classic Bogart pinched-crown fedora with accent ribbon & bow"
+    },
+    {
+      "file": "assets/models/hat_flatcap.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1668,
+      "size_kb": 47.2,
+      "materials": [
+        "MatHat",
+        "MatCoatTrim"
+      ],
+      "notes": "Snug gangster newsboy flat cap with curved visor"
+    },
+    {
+      "file": "assets/models/hat_bowler.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1836,
+      "size_kb": 57.0,
+      "materials": [
+        "MatHat",
+        "MatAccent"
+      ],
+      "notes": "Classic curved-brim bowler hat with accent band"
+    },
+    {
+      "file": "assets/models/mask_noir.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 2256,
+      "size_kb": 71.0,
+      "materials": [
+        "MatMask",
+        "MatBrass",
+        "MatHat"
+      ],
+      "notes": "Sculpted Venetian cat-eye domino half-mask with Boolean almond eye openings, brass crest & slick hair"
+    },
+    {
+      "file": "assets/models/glasses_noir.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1116,
+      "size_kb": 41.1,
+      "materials": [
+        "MatBrass",
+        "MatGlass"
+      ],
+      "notes": "Round brass-rimmed smoked Noir glasses (shadow casting disabled)"
+    },
+    {
+      "file": "assets/models/char_upper_arm.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1216,
+      "size_kb": 31.4,
+      "materials": [
+        "MatCoat"
+      ],
+      "notes": "X-symmetric tailored upper sleeve centered on ShoulderPivot"
+    },
+    {
+      "file": "assets/models/char_forearm.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 1108,
+      "size_kb": 35.3,
+      "materials": [
+        "MatCoat",
+        "MatShirt",
+        "MatBrass"
+      ],
+      "notes": "X-symmetric forearm sleeve with linen shirt cuff & 3 brass sleeve buttons"
+    },
+    {
+      "file": "assets/models/char_hand_left.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 2580,
+      "size_kb": 81.5,
+      "materials": [
+        "MatGlove"
+      ],
+      "notes": "5-finger leather-gloved left hand"
+    },
+    {
+      "file": "assets/models/char_hand_right.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (stylized Noir character suite)",
+      "license": "CC0-1.0",
+      "triangles": 2580,
+      "size_kb": 81.4,
+      "materials": [
+        "MatGlove"
+      ],
+      "notes": "5-finger leather-gloved right grip hand for WeaponSocket"
+    },
+    {
+      "file": "assets/models/revolver_body.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (modular animated revolver)",
+      "license": "CC0-1.0",
+      "triangles": 5854,
+      "size_kb": 200.1,
+      "materials": [
+        "MatGunmetal",
+        "MatGunmetalDark",
+        "MatSteelBright",
+        "MatDarkBore",
+        "MatBrass",
+        "MatWalnut",
+        "MatWalnutCheckered"
+      ],
+      "notes": "Frame with Boolean cylinder window, shrouded ventilated-rib hollow barrel, curved walnut grip & flush steel tang/butt cap"
+    },
+    {
+      "file": "assets/models/revolver_cylinder.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (modular animated revolver)",
+      "license": "CC0-1.0",
+      "triangles": 1556,
+      "size_kb": 67.6,
+      "materials": [
+        "MatGunmetal",
+        "MatSteelBright"
+      ],
+      "notes": "6-chamber fluted cylinder with Boolean through-bores & extractor star"
+    },
+    {
+      "file": "assets/models/revolver_crane.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (modular animated revolver)",
+      "license": "CC0-1.0",
+      "triangles": 240,
+      "size_kb": 13.5,
+      "materials": [
+        "MatSteelBright",
+        "MatGunmetalDark"
+      ],
+      "notes": "Swing-out crane yoke & ejector rod assembly"
+    },
+    {
+      "file": "assets/models/revolver_hammer.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (modular animated revolver)",
+      "license": "CC0-1.0",
+      "triangles": 300,
+      "size_kb": 12.8,
+      "materials": [
+        "MatSteelBright",
+        "MatGunmetalDark"
+      ],
+      "notes": "Articulated brushed-steel hammer with checkered spur"
+    },
+    {
+      "file": "assets/models/revolver_trigger.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (modular animated revolver)",
+      "license": "CC0-1.0",
+      "triangles": 132,
+      "size_kb": 5.5,
+      "materials": [
+        "MatSteelBright"
+      ],
+      "notes": "Articulated curved brushed-steel trigger"
+    },
+    {
+      "file": "assets/models/revolver_cartridge.glb",
+      "source": "Custom sculpted Blender 4.0.2 glTF 2.0 (modular animated revolver)",
+      "license": "CC0-1.0",
+      "triangles": 352,
+      "size_kb": 16.3,
+      "materials": [
+        "MatBrass",
+        "MatPrimer",
+        "MatCopperTip"
+      ],
+      "notes": "Rimmed .38/.357 brass cartridge with primer & copper bullet tip (also used for ejected spent shells)"
     }
   ],
   "textures": [
@@ -258,6 +484,58 @@
       ],
       "resolution": "512x512",
       "total_kb": 79.0
+    },
+    {
+      "prefix": "suit_wool",
+      "source": "Poly Haven: poly_wool_herringbone",
+      "source_url": "https://polyhaven.com/a/poly_wool_herringbone",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/characters/suit_wool_diff.jpg",
+        "assets/textures/characters/suit_wool_nor.jpg",
+        "assets/textures/characters/suit_wool_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 126.5
+    },
+    {
+      "prefix": "glove_leather",
+      "source": "Poly Haven: fabric_leather_02",
+      "source_url": "https://polyhaven.com/a/fabric_leather_02",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/characters/glove_leather_diff.jpg",
+        "assets/textures/characters/glove_leather_nor.jpg",
+        "assets/textures/characters/glove_leather_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 156.1
+    },
+    {
+      "prefix": "shirt_linen",
+      "source": "Poly Haven: rough_linen",
+      "source_url": "https://polyhaven.com/a/rough_linen",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/characters/shirt_linen_diff.jpg",
+        "assets/textures/characters/shirt_linen_nor.jpg",
+        "assets/textures/characters/shirt_linen_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 115.7
+    },
+    {
+      "prefix": "felt_velvet",
+      "source": "Poly Haven: velour_velvet",
+      "source_url": "https://polyhaven.com/a/velour_velvet",
+      "license": "CC0-1.0",
+      "files": [
+        "assets/textures/bar/felt_velvet_diff.jpg",
+        "assets/textures/bar/felt_velvet_nor.jpg",
+        "assets/textures/bar/felt_velvet_rough.jpg"
+      ],
+      "resolution": "512x512",
+      "total_kb": 120.4
     }
   ]
 }

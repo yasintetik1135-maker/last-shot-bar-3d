@@ -59,6 +59,8 @@ var _table_gun_rest: Node3D
 var _player_gun_hold: Node3D
 var _player_gun_aim: Node3D
 var _player_speech_label: Label3D
+var _local_hp_rack_root: Node3D
+var _local_hp_chip_mats: Array[StandardMaterial3D] = []
 var _tension_light_tween: Tween
 var _player_emote_tween: Tween
 var _time: float = 0.0
@@ -512,19 +514,44 @@ func _build_center_table_and_props() -> void:
 	_table_gun_rest.rotation_degrees = Vector3(0.0, -32.0, 86.0)
 	table_root.add_child(_table_gun_rest)
 
-	# Anchor: Player 1st-person holding revolver cleanly in lower-right foreground
+	# Anchor: Player 1st-person holding revolver + gloved right hand cleanly in lower-right foreground
 	_player_gun_hold = Node3D.new()
 	_player_gun_hold.name = "PlayerGunHoldAnchor"
-	_player_gun_hold.position = Vector3(0.17, 1.21, 0.76)
-	_player_gun_hold.rotation_degrees = Vector3(12.0, 22.0, -6.0)
+	_player_gun_hold.position = Vector3(0.20, 1.19, 0.72)
+	_player_gun_hold.rotation_degrees = Vector3(10.0, 20.0, -4.0)
 	table_root.add_child(_player_gun_hold)
 
 	# Anchor: Player aiming gracefully from lower-right edge toward temple (never blocks center view!)
 	_player_gun_aim = Node3D.new()
 	_player_gun_aim.name = "PlayerGunAimAnchor"
-	_player_gun_aim.position = Vector3(0.28, 1.26, 0.88)
-	_player_gun_aim.rotation_degrees = Vector3(20.0, 46.0, -16.0)
+	_player_gun_aim.position = Vector3(0.29, 1.25, 0.82)
+	_player_gun_aim.rotation_degrees = Vector3(16.0, 48.0, -14.0)
 	table_root.add_child(_player_gun_aim)
+
+	# Local player's 3D HP LED Chip Rack resting on near mahogany rim in front of Seat 0
+	_local_hp_rack_root = Node3D.new()
+	_local_hp_rack_root.name = "LocalPlayerHpChipRack"
+	_local_hp_rack_root.position = Vector3(0.0, TABLE_TOP_Y + 0.012, 0.62)
+	table_root.add_child(_local_hp_rack_root)
+
+	var l_rack_mat := StandardMaterial3D.new()
+	l_rack_mat.albedo_color = Color(0.08, 0.07, 0.065)
+	l_rack_mat.roughness = 0.55
+	l_rack_mat.metallic = 0.35
+	_add_box(_local_hp_rack_root, "LocalHpRackBase", Vector3(0.165, 0.014, 0.044), Vector3.ZERO, Vector3.ZERO, l_rack_mat, false)
+
+	_local_hp_chip_mats.clear()
+	for ci in range(3):
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.18, 0.96, 0.42)
+		cmat.emission_enabled = true
+		cmat.emission = Color(0.14, 0.92, 0.36)
+		cmat.emission_energy_multiplier = 2.4
+		cmat.roughness = 0.25
+		var cx: float = float(ci - 1) * 0.046
+		var cmi := _add_cyl(_local_hp_rack_root, "LocalHpChip_%d" % ci, 0.016, 0.017, 0.012, 16, Vector3(cx, 0.012, 0.0), Vector3.ZERO, cmat, false)
+		cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_local_hp_chip_mats.append(cmat)
 
 	# Star of the game: 3D 6-chamber Revolver
 	revolver = REVOLVER_SCENE.instantiate() as Revolver3D
@@ -1112,7 +1139,30 @@ func get_player_aim_at_target_transform(target_world_pos: Vector3) -> Transform3
 	return xf
 
 
-func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.28) -> void:
+func set_local_hp_display(cur_hp: int, max_hp: int, visible_rack: bool = true) -> void:
+	if not _local_hp_rack_root:
+		return
+	_local_hp_rack_root.visible = visible_rack
+	var m: int = clampi(max_hp, 1, 3)
+	var c: int = clampi(cur_hp, 0, m)
+	for i in range(_local_hp_chip_mats.size()):
+		var chip_node := _local_hp_rack_root.get_node_or_null("LocalHpChip_%d" % i) as MeshInstance3D
+		if chip_node:
+			chip_node.visible = (i < m)
+		var mat: StandardMaterial3D = _local_hp_chip_mats[i]
+		if i < c:
+			var is_low: bool = (c == 1)
+			var col := Color(1.0, 0.28, 0.20) if is_low else Color(0.20, 0.96, 0.46)
+			mat.albedo_color = col
+			mat.emission_enabled = true
+			mat.emission = col
+			mat.emission_energy_multiplier = 2.6 if is_low else 2.2
+		else:
+			mat.albedo_color = Color(0.14, 0.12, 0.12)
+			mat.emission_enabled = false
+
+
+func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.22) -> void:
 	if not revolver or not is_instance_valid(revolver) or not character or not is_instance_valid(character):
 		return
 	var sock: Node3D = character.get_weapon_socket()
@@ -1120,18 +1170,32 @@ func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.28)
 		return
 	if _revolver_socket_tween and _revolver_socket_tween.is_valid():
 		_revolver_socket_tween.kill()
-	if revolver.get_parent() != sock:
-		revolver.reparent(sock, true)
+	revolver.set_fps_hand_visible(false)
 	var target_local := Transform3D(Basis().scaled(Vector3.ONE * revolver.heroic_scale), Revolver3D.SOCKET_LOCAL_POS)
-	if duration <= 0.01:
+	var already_attached: bool = (revolver.get_parent() == sock)
+	if not already_attached:
+		revolver.reparent(sock, true)
+	# If already attached or instant, lock straight to exact socket local transform (zero drift!)
+	if already_attached or duration <= 0.05:
 		revolver.transform = target_local
 		return
-	var start_local: Transform3D = revolver.transform
+	# Smooth pickup strictly into socket's locked grip transform, then guarantee exact final lock
+	var start_pos: Vector3 = revolver.position
+	var start_rot: Quaternion = revolver.basis.orthonormalized().get_rotation_quaternion()
+	var end_pos: Vector3 = Revolver3D.SOCKET_LOCAL_POS
+	var end_rot: Quaternion = Quaternion.IDENTITY
+	var s_vec: Vector3 = Vector3.ONE * revolver.heroic_scale
 	_revolver_socket_tween = create_tween()
 	_revolver_socket_tween.tween_method(func(weight: float) -> void:
 		if is_instance_valid(revolver):
-			revolver.transform = start_local.interpolate_with(target_local, weight)
-	, 0.0, 1.0, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+			var p: Vector3 = start_pos.lerp(end_pos, weight)
+			var q: Quaternion = start_rot.slerp(end_rot, weight)
+			revolver.transform = Transform3D(Basis(q).scaled(s_vec), p)
+	, 0.0, 1.0, minf(duration, 0.22)).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_revolver_socket_tween.chain().tween_callback(func() -> void:
+		if is_instance_valid(revolver) and revolver.get_parent() == sock:
+			revolver.transform = target_local
+	)
 
 
 func detach_revolver_to_table_parent() -> void:
@@ -1143,8 +1207,8 @@ func detach_revolver_to_table_parent() -> void:
 
 
 func get_reload_showcase_transform(viewer_world_pos: Vector3) -> Transform3D:
-	var origin := Vector3(0.0, TABLE_TOP_Y + 0.25, 0.0)
-	var yaw: float = atan2(viewer_world_pos.x, viewer_world_pos.z) + deg_to_rad(138.0)
-	var basis := Basis.from_euler(Vector3(deg_to_rad(-10.0), yaw, deg_to_rad(6.0)))
+	var origin := Vector3(0.0, TABLE_TOP_Y + 0.22, 0.0)
+	var yaw: float = atan2(viewer_world_pos.x, viewer_world_pos.z) + deg_to_rad(132.0)
+	var basis := Basis.from_euler(Vector3(deg_to_rad(-12.0), yaw, deg_to_rad(8.0)))
 	return Transform3D(basis, origin)
 

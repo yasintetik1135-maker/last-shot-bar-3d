@@ -108,6 +108,12 @@ var _toast_panel: PanelContainer
 var _toast_label: Label
 var _toast_tween: Tween
 
+# Round-start 2-second Buckshot Shell Sequence Strip
+var _shell_strip_panel: PanelContainer
+var _shell_strip_label: Label
+var _shell_strip_hbox: HBoxContainer
+var _shell_strip_tween: Tween
+
 # Secret Bar Cards Panel (Bottom-Left)
 var _cards_panel: PanelContainer
 var _cards_hbox: HBoxContainer
@@ -136,6 +142,7 @@ var _lobby_preset_escalating_btn: Button
 var _lobby_preset_cards_btn: Button
 var _lobby_mode_btn: Button
 var _lobby_bullet_btns: Array[Button] = []
+var _lobby_hp_btns: Array[Button] = []
 var _lobby_esc_btn: Button
 var _lobby_cards_btn: Button
 var _lobby_fill_bots_btn: Button
@@ -178,8 +185,10 @@ var _overlay_title: Label
 var _overlay_subtitle: Label
 var _overlay_stats: Label
 var _overlay_offline_controls: VBoxContainer
+var _mode_buckshot_btn: Button
 var _mode_classic_btn: Button
 var _mode_escalating_btn: Button
+var _hp_btns: Array[Button] = []
 var _bullet_btns: Array[Button] = []
 var _escalating_toggle_btn: Button
 var _cards_toggle_btn: Button
@@ -190,9 +199,10 @@ var _overlay_secondary_btn: Button
 var _overlay_menu_btn: Button
 
 var _ui_mode: UIMode = UIMode.MAIN_MENU
-var _selected_mode: int = MatchController.RuleMode.SPIN_EVERY_TURN
-var _selected_bullets: int = 1
-var _escalating_table: bool = true
+var _selected_mode: int = MatchController.RuleMode.BUCKSHOT
+var _selected_hp: int = 3
+var _selected_bullets: int = 2
+var _escalating_table: bool = false
 var _bar_cards_enabled: bool = true
 var _lobby_fill_bots: bool = true
 var _lobby_max_seats: int = 4
@@ -448,6 +458,46 @@ func _build_card_icons() -> void:
 	_card_icons[MatchController.CardType.WHISKEY] = _make_card_icon_whiskey()
 	_card_icons[MatchController.CardType.MAGNIFIER] = _make_card_icon_magnifier()
 	_card_icons[MatchController.CardType.BEER] = _make_card_icon_beer()
+	_card_icons[MatchController.CardType.INVERTER] = _make_card_icon_inverter()
+	_card_icons[MatchController.CardType.HEAVY_ROUND] = _make_card_icon_heavy()
+	_card_icons[MatchController.CardType.CIGARETTE] = _make_card_icon_cigarette()
+
+
+func _make_card_icon_inverter() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var violet := Color(0.84, 0.56, 1.0, 1.0)
+	var accent := Color(1.0, 0.44, 0.72, 1.0)
+	_draw_circle_outline(img, 14, 14, 8.2, 1.4, violet)
+	_draw_rect_fill(img, 8, 12, 20, 15, accent)
+	_draw_rect_fill(img, 12, 8, 16, 20, violet)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_card_icon_heavy() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var brass := Color(0.96, 0.72, 0.24, 1.0)
+	var hot_red := Color(1.0, 0.24, 0.16, 1.0)
+	_draw_rect_fill(img, 10, 12, 18, 24, brass)
+	_draw_rect_fill(img, 11, 5, 17, 13, hot_red)
+	_draw_rect_fill(img, 12, 3, 16, 6, Color(1.0, 0.68, 0.22, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_card_icon_cigarette() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var filter := Color(0.88, 0.58, 0.26, 1.0)
+	var paper := Color(0.96, 0.94, 0.90, 1.0)
+	var ember := Color(1.0, 0.34, 0.14, 1.0)
+	var smoke := Color(0.78, 0.84, 0.92, 0.85)
+	_draw_rect_fill(img, 4, 16, 10, 21, filter)
+	_draw_rect_fill(img, 10, 16, 22, 21, paper)
+	_draw_rect_fill(img, 22, 16, 25, 21, ember)
+	_draw_rect_fill(img, 21, 10, 24, 15, smoke)
+	_draw_rect_fill(img, 19, 6, 22, 10, smoke)
+	return ImageTexture.create_from_image(img)
 
 
 func _draw_circle_outline(img: Image, cx: int, cy: int, r: float, thick: float, col: Color) -> void:
@@ -748,18 +798,49 @@ func _build_ui() -> void:
 	_lobby_roster_vbox.add_theme_constant_override("separation", 4)
 	_lobby_roster_panel.add_child(_lobby_roster_vbox)
 
-	# --- MIDDLE AREA: DRAMATIC TOAST ---
+	# --- MIDDLE AREA: SHELL SEQUENCE STRIP & DRAMATIC TOAST ---
 	var mid_center := CenterContainer.new()
 	mid_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	mid_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mid_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root_vbox.add_child(mid_center)
 
+	var mid_vbox := VBoxContainer.new()
+	mid_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	mid_vbox.add_theme_constant_override("separation", 10)
+	mid_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mid_center.add_child(mid_vbox)
+
+	_shell_strip_panel = PanelContainer.new()
+	_shell_strip_panel.add_theme_stylebox_override("panel", _make_style(Color(0.045, 0.036, 0.034, 0.94), Color(0.96, 0.36, 0.24, 0.92), 14, 22, 12, 2, true))
+	_shell_strip_panel.visible = false
+	_shell_strip_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mid_vbox.add_child(_shell_strip_panel)
+
+	var strip_vb := VBoxContainer.new()
+	strip_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	strip_vb.add_theme_constant_override("separation", 8)
+	strip_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shell_strip_panel.add_child(strip_vb)
+
+	_shell_strip_label = Label.new()
+	_shell_strip_label.text = "MERMİ DİZİLİMİ"
+	_shell_strip_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shell_strip_label.add_theme_font_size_override("font_size", 15)
+	_shell_strip_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.62))
+	strip_vb.add_child(_shell_strip_label)
+
+	_shell_strip_hbox = HBoxContainer.new()
+	_shell_strip_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_shell_strip_hbox.add_theme_constant_override("separation", 10)
+	_shell_strip_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	strip_vb.add_child(_shell_strip_hbox)
+
 	_toast_panel = PanelContainer.new()
 	_toast_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.055, 0.05, 0.90), Color(0.92, 0.68, 0.30, 0.88), 14, 24, 12, 1, true))
 	_toast_panel.visible = false
 	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	mid_center.add_child(_toast_panel)
+	mid_vbox.add_child(_toast_panel)
 
 	_toast_label = Label.new()
 	_toast_label.text = ""
@@ -989,23 +1070,24 @@ func _build_lobby_bottom_dock() -> void:
 	preset_row.add_child(p_lbl)
 
 	_lobby_preset_classic_btn = Button.new()
-	_lobby_preset_classic_btn.text = "KLASİK"
+	_lobby_preset_classic_btn.text = "BUCKSHOT"
 	_lobby_preset_classic_btn.pressed.connect(func() -> void:
-		_selected_mode = MatchController.RuleMode.SPIN_EVERY_TURN
-		_selected_bullets = 1
+		_selected_mode = MatchController.RuleMode.BUCKSHOT
+		_selected_hp = 3
 		_escalating_table = false
-		_bar_cards_enabled = false
+		_bar_cards_enabled = true
 		_refresh_lobby_controls()
 		_emit_lobby_settings()
 	)
 	preset_row.add_child(_lobby_preset_classic_btn)
 
 	_lobby_preset_escalating_btn = Button.new()
-	_lobby_preset_escalating_btn.text = "KIZIŞAN"
+	_lobby_preset_escalating_btn.text = "KLASİK 1 CAN"
 	_lobby_preset_escalating_btn.pressed.connect(func() -> void:
-		_selected_mode = MatchController.RuleMode.NO_RESPIN_ESCALATING
+		_selected_mode = MatchController.RuleMode.SPIN_EVERY_TURN
+		_selected_hp = 1
 		_selected_bullets = 1
-		_escalating_table = true
+		_escalating_table = false
 		_bar_cards_enabled = false
 		_refresh_lobby_controls()
 		_emit_lobby_settings()
@@ -1013,11 +1095,11 @@ func _build_lobby_bottom_dock() -> void:
 	preset_row.add_child(_lobby_preset_escalating_btn)
 
 	_lobby_preset_cards_btn = Button.new()
-	_lobby_preset_cards_btn.text = "KARTLI"
+	_lobby_preset_cards_btn.text = "KARTLI HIZLI"
 	_lobby_preset_cards_btn.pressed.connect(func() -> void:
-		_selected_mode = MatchController.RuleMode.SPIN_EVERY_TURN
-		_selected_bullets = 1
-		_escalating_table = true
+		_selected_mode = MatchController.RuleMode.BUCKSHOT
+		_selected_hp = 2
+		_escalating_table = false
 		_bar_cards_enabled = true
 		_refresh_lobby_controls()
 		_emit_lobby_settings()
@@ -1030,16 +1112,29 @@ func _build_lobby_bottom_dock() -> void:
 
 	_lobby_mode_btn = Button.new()
 	_lobby_mode_btn.pressed.connect(func() -> void:
-		_selected_mode = MatchController.RuleMode.NO_RESPIN_ESCALATING if _selected_mode == MatchController.RuleMode.SPIN_EVERY_TURN else MatchController.RuleMode.SPIN_EVERY_TURN
+		_selected_mode = (_selected_mode + 1) % 3
 		_refresh_lobby_controls()
 		_emit_lobby_settings()
 	)
 	row1.add_child(_lobby_mode_btn)
 
+	_lobby_hp_btns.clear()
+	for h in [3, 2, 1]:
+		var hb := Button.new()
+		hb.text = "%d Can" % h
+		var h_val: int = h
+		hb.pressed.connect(func() -> void:
+			_selected_hp = h_val
+			_refresh_lobby_controls()
+			_emit_lobby_settings()
+		)
+		row1.add_child(hb)
+		_lobby_hp_btns.append(hb)
+
 	_lobby_bullet_btns.clear()
 	for b in [1, 2, 3]:
 		var bb := Button.new()
-		bb.text = "%d Mermi" % b
+		bb.text = "%d M" % b
 		var b_val: int = b
 		bb.pressed.connect(func() -> void:
 			_selected_bullets = b_val
@@ -1610,11 +1705,20 @@ func _build_overlay() -> void:
 
 	var mode_hbox := HBoxContainer.new()
 	mode_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	mode_hbox.add_theme_constant_override("separation", 10)
+	mode_hbox.add_theme_constant_override("separation", 8)
 	_overlay_offline_controls.add_child(mode_hbox)
 
+	_mode_buckshot_btn = Button.new()
+	_mode_buckshot_btn.text = "BUCKSHOT (Varsayılan)"
+	_mode_buckshot_btn.pressed.connect(func() -> void:
+		_selected_mode = MatchController.RuleMode.BUCKSHOT
+		_escalating_table = false
+		_refresh_overlay_selectors()
+	)
+	mode_hbox.add_child(_mode_buckshot_btn)
+
 	_mode_classic_btn = Button.new()
-	_mode_classic_btn.text = "Her Turda Çevir (Varsayılan)"
+	_mode_classic_btn.text = "Klasik Her Turda Çevir"
 	_mode_classic_btn.pressed.connect(func() -> void:
 		_selected_mode = MatchController.RuleMode.SPIN_EVERY_TURN
 		_refresh_overlay_selectors()
@@ -1622,12 +1726,30 @@ func _build_overlay() -> void:
 	mode_hbox.add_child(_mode_classic_btn)
 
 	_mode_escalating_btn = Button.new()
-	_mode_escalating_btn.text = "Çevirmeden Devam (1/6 → 1/1)"
+	_mode_escalating_btn.text = "Artan Gerilim"
 	_mode_escalating_btn.pressed.connect(func() -> void:
 		_selected_mode = MatchController.RuleMode.NO_RESPIN_ESCALATING
 		_refresh_overlay_selectors()
 	)
 	mode_hbox.add_child(_mode_escalating_btn)
+
+	var hp_hbox := HBoxContainer.new()
+	hp_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hp_hbox.add_theme_constant_override("separation", 8)
+	_overlay_offline_controls.add_child(hp_hbox)
+
+	var hp_configs: Array[Array] = [[3, "3 Can (Buckshot)"], [2, "2 Can (Hızlı)"], [1, "1 Can (Klasik)"]]
+	_hp_btns.clear()
+	for cfg in hp_configs:
+		var hv: int = int(cfg[0])
+		var hbtn := Button.new()
+		hbtn.text = str(cfg[1])
+		hbtn.pressed.connect(func() -> void:
+			_selected_hp = hv
+			_refresh_overlay_selectors()
+		)
+		hp_hbox.add_child(hbtn)
+		_hp_btns.append(hbtn)
 
 	var bullet_hbox := HBoxContainer.new()
 	bullet_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1728,6 +1850,7 @@ func _start_offline_match_now() -> void:
 	_apply_chrome_for_mode()
 	start_match_requested.emit({
 		"rule_mode": _selected_mode,
+		"max_hp": _selected_hp,
 		"initial_bullets": _selected_bullets,
 		"escalating_table": _escalating_table,
 		"bar_cards_enabled": _bar_cards_enabled,
@@ -1803,18 +1926,26 @@ func _refresh_overlay_selectors() -> void:
 	var off_bg := Color(0.12, 0.10, 0.09, 0.85)
 	var off_bd := Color(0.45, 0.38, 0.32, 0.50)
 
-	_style_button(_mode_classic_btn, on_bg if _selected_mode == 0 else off_bg, on_bd if _selected_mode == 0 else off_bd, 13, Vector2(235, 42))
-	_style_button(_mode_escalating_btn, on_bg if _selected_mode == 1 else off_bg, on_bd if _selected_mode == 1 else off_bd, 13, Vector2(235, 42))
+	_style_button(_mode_buckshot_btn, on_bg if _selected_mode == 0 else off_bg, on_bd if _selected_mode == 0 else off_bd, 12, Vector2(180, 42))
+	_style_button(_mode_classic_btn, on_bg if _selected_mode == 1 else off_bg, on_bd if _selected_mode == 1 else off_bd, 12, Vector2(174, 42))
+	_style_button(_mode_escalating_btn, on_bg if _selected_mode == 2 else off_bg, on_bd if _selected_mode == 2 else off_bd, 12, Vector2(130, 42))
+
+	var hp_order: Array[int] = [3, 2, 1]
+	for i in range(_hp_btns.size()):
+		var act_h: bool = (_selected_hp == hp_order[i])
+		_style_button(_hp_btns[i], on_bg if act_h else off_bg, on_bd if act_h else off_bd, 12, Vector2(154, 38))
 
 	for i in range(_bullet_btns.size()):
 		var active: bool = (_selected_bullets == i + 1)
-		_style_button(_bullet_btns[i], on_bg if active else off_bg, on_bd if active else off_bd, 13, Vector2(154, 40))
+		_bullet_btns[i].visible = (_selected_mode != MatchController.RuleMode.BUCKSHOT)
+		_style_button(_bullet_btns[i], on_bg if active else off_bg, on_bd if active else off_bd, 12, Vector2(154, 38))
 
+	_escalating_toggle_btn.visible = (_selected_mode != MatchController.RuleMode.BUCKSHOT)
 	_escalating_toggle_btn.text = "Kızışan Masa (+1/6 Boş): %s" % ("AÇIK" if _escalating_table else "KAPALI")
-	_style_button(_escalating_toggle_btn, on_bg if _escalating_table else off_bg, on_bd if _escalating_table else off_bd, 13, Vector2(240, 40))
+	_style_button(_escalating_toggle_btn, on_bg if _escalating_table else off_bg, on_bd if _escalating_table else off_bd, 12, Vector2(236, 38))
 
 	_cards_toggle_btn.text = "Gizli Bar Kartları: %s" % ("AÇIK" if _bar_cards_enabled else "KAPALI")
-	_style_button(_cards_toggle_btn, on_bg if _bar_cards_enabled else off_bg, on_bd if _bar_cards_enabled else off_bd, 13, Vector2(220, 40))
+	_style_button(_cards_toggle_btn, on_bg if _bar_cards_enabled else off_bg, on_bd if _bar_cards_enabled else off_bd, 12, Vector2(220, 38))
 
 
 func _refresh_lobby_controls() -> void:
@@ -1823,36 +1954,45 @@ func _refresh_lobby_controls() -> void:
 	var off_bg := Color(0.12, 0.10, 0.09, 0.85)
 	var off_bd := Color(0.45, 0.38, 0.32, 0.50)
 
-	var is_classic: bool = (_selected_mode == 0 and not _escalating_table and not _bar_cards_enabled)
-	var is_esc_preset: bool = (_selected_mode == 1 and _escalating_table and not _bar_cards_enabled)
-	var is_cards_preset: bool = _bar_cards_enabled
-	_style_button(_lobby_preset_classic_btn, on_bg if is_classic else off_bg, on_bd if is_classic else off_bd, 11, Vector2(88, 30))
-	_style_button(_lobby_preset_escalating_btn, on_bg if is_esc_preset else off_bg, on_bd if is_esc_preset else off_bd, 11, Vector2(88, 30))
-	_style_button(_lobby_preset_cards_btn, on_bg if is_cards_preset else off_bg, on_bd if is_cards_preset else off_bd, 11, Vector2(88, 30))
+	var is_buck: bool = (_selected_mode == 0 and _selected_hp == 3 and _bar_cards_enabled)
+	var is_classic: bool = (_selected_mode == 1 and _selected_hp == 1 and not _bar_cards_enabled)
+	var is_fast: bool = (_selected_mode == 0 and _selected_hp == 2 and _bar_cards_enabled)
+	_style_button(_lobby_preset_classic_btn, on_bg if is_buck else off_bg, on_bd if is_buck else off_bd, 11, Vector2(96, 30))
+	_style_button(_lobby_preset_escalating_btn, on_bg if is_classic else off_bg, on_bd if is_classic else off_bd, 11, Vector2(106, 30))
+	_style_button(_lobby_preset_cards_btn, on_bg if is_fast else off_bg, on_bd if is_fast else off_bd, 11, Vector2(104, 30))
 
-	_lobby_mode_btn.text = "Mod: Her Turda Çevir" if _selected_mode == 0 else "Mod: Artan Gerilim"
-	_style_button(_lobby_mode_btn, on_bg, on_bd, 11, Vector2(158, 32))
+	var mode_names: Array[String] = ["Mod: Buckshot", "Mod: Her Tur Çevir", "Mod: Artan Gerilim"]
+	_lobby_mode_btn.text = mode_names[clampi(_selected_mode, 0, 2)]
+	_style_button(_lobby_mode_btn, on_bg, on_bd, 11, Vector2(138, 32))
+
+	var hp_vals: Array[int] = [3, 2, 1]
+	for i in range(_lobby_hp_btns.size()):
+		var act_lh: bool = (_selected_hp == hp_vals[i])
+		_style_button(_lobby_hp_btns[i], on_bg if act_lh else off_bg, on_bd if act_lh else off_bd, 11, Vector2(62, 32))
 
 	for i in range(_lobby_bullet_btns.size()):
 		var active: bool = (_selected_bullets == i + 1)
-		_style_button(_lobby_bullet_btns[i], on_bg if active else off_bg, on_bd if active else off_bd, 11, Vector2(68, 32))
+		_lobby_bullet_btns[i].visible = (_selected_mode != MatchController.RuleMode.BUCKSHOT)
+		_style_button(_lobby_bullet_btns[i], on_bg if active else off_bg, on_bd if active else off_bd, 11, Vector2(54, 32))
 
 	_lobby_seats_btn.text = "Koltuk: %d" % _lobby_max_seats
 	_style_button(_lobby_seats_btn, Color(0.18, 0.24, 0.32, 0.92), Color(0.56, 0.78, 0.96, 0.78), 11, Vector2(84, 32))
 
+	_lobby_esc_btn.visible = (_selected_mode != MatchController.RuleMode.BUCKSHOT)
 	_lobby_esc_btn.text = "Kızışan: %s" % ("AÇIK" if _escalating_table else "KAPALI")
-	_style_button(_lobby_esc_btn, on_bg if _escalating_table else off_bg, on_bd if _escalating_table else off_bd, 11, Vector2(120, 32))
+	_style_button(_lobby_esc_btn, on_bg if _escalating_table else off_bg, on_bd if _escalating_table else off_bd, 11, Vector2(118, 32))
 
 	_lobby_cards_btn.text = "Kartlar: %s" % ("AÇIK" if _bar_cards_enabled else "KAPALI")
-	_style_button(_lobby_cards_btn, on_bg if _bar_cards_enabled else off_bg, on_bd if _bar_cards_enabled else off_bd, 11, Vector2(108, 32))
+	_style_button(_lobby_cards_btn, on_bg if _bar_cards_enabled else off_bg, on_bd if _bar_cards_enabled else off_bd, 11, Vector2(106, 32))
 
 	_lobby_fill_bots_btn.text = "Bot Doldur: %s" % ("AÇIK" if _lobby_fill_bots else "KAPALI")
-	_style_button(_lobby_fill_bots_btn, on_bg if _lobby_fill_bots else off_bg, on_bd if _lobby_fill_bots else off_bd, 11, Vector2(128, 32))
+	_style_button(_lobby_fill_bots_btn, on_bg if _lobby_fill_bots else off_bg, on_bd if _lobby_fill_bots else off_bd, 11, Vector2(124, 32))
 
 
 func _collect_lobby_settings() -> Dictionary:
 	return {
 		"rule_mode": _selected_mode,
+		"max_hp": _selected_hp,
 		"initial_bullets": _selected_bullets,
 		"escalating_table": _escalating_table,
 		"bar_cards_enabled": _bar_cards_enabled,
@@ -2128,6 +2268,7 @@ func update_online_lobby(room_data: Dictionary, is_host: bool) -> void:
 	var settings_raw: Variant = room_data.get("settings", {})
 	var settings: Dictionary = settings_raw if settings_raw is Dictionary else {}
 	_selected_mode = int(settings.get("rule_mode", _selected_mode))
+	_selected_hp = clampi(int(settings.get("max_hp", _selected_hp)), 1, 3)
 	_selected_bullets = clampi(int(settings.get("initial_bullets", _selected_bullets)), 1, 3)
 	_escalating_table = bool(settings.get("escalating_table", _escalating_table))
 	_bar_cards_enabled = bool(settings.get("bar_cards_enabled", _bar_cards_enabled))
@@ -2156,12 +2297,11 @@ func update_online_lobby(room_data: Dictionary, is_host: bool) -> void:
 		_lobby_start_btn.text = "OYUNU BAŞLAT (%d/%d HAZIR)" % [ready_count, active_players.size()]
 	else:
 		_refresh_ready_button()
-		var mode_txt: String = "Her Turda Çevir" if _selected_mode == 0 else "Artan Gerilim"
-		var esc_txt: String = "Açık" if _escalating_table else "Kapalı"
+		var mode_txt: String = "Buckshot Modu" if _selected_mode == 0 else ("Her Turda Çevir" if _selected_mode == 1 else "Artan Gerilim")
 		var crd_txt: String = "Açık" if _bar_cards_enabled else "Kapalı"
 		var bot_txt: String = "Açık" if _lobby_fill_bots else "Kapalı"
-		_lobby_guest_info_label.text = "%s • %d Mermi • Kızışan: %s • Kart: %s • Bot: %s\nHazır durumunu seç — Host başlatınca maç başlar." % [
-			mode_txt, _selected_bullets, esc_txt, crd_txt, bot_txt
+		_lobby_guest_info_label.text = "%s • %d Can • Kart: %s • Bot: %s\nHazır durumunu seç — Host başlatınca maç başlar." % [
+			mode_txt, _selected_hp, crd_txt, bot_txt
 		]
 
 	for child in _lobby_roster_vbox.get_children():
@@ -2309,7 +2449,13 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 	var dir_arrow: String = "↻" if int(snapshot.get("direction", 1)) > 0 else "↺"
 
 	_round_alive_label.text = "TUR %d • %d / %d HAYATTA %s" % [round_n, alive_c, total_p, dir_arrow]
-	_odds_label.text = "MERMİ: %s" % str(snapshot.get("odds_text", "1 / 6"))
+	var odds_raw: String = str(snapshot.get("odds_text", "1 / 6"))
+	var is_heavy: bool = bool(snapshot.get("heavy_round", false))
+	if int(snapshot.get("rule_mode", 0)) == MatchController.RuleMode.BUCKSHOT:
+		_odds_label.text = ("%s • [2x HASAR!]" % odds_raw) if is_heavy else odds_raw
+	else:
+		_odds_label.text = ("MERMİ: %s • [2x!]" % odds_raw) if is_heavy else ("MERMİ: %s" % odds_raw)
+	_odds_label.add_theme_color_override("font_color", Color(1.0, 0.30, 0.20) if is_heavy else Color(0.96, 0.56, 0.32))
 
 	var player_alive_flag: bool = bool(snapshot.get("player_alive", true))
 	if not player_alive_flag and _ui_mode == UIMode.IN_MATCH:
@@ -2338,6 +2484,7 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		child.queue_free()
 
 	var roster: Array = snapshot.get("roster", [])
+	var max_hp_snap: int = int(snapshot.get("max_hp", 3))
 	var compact: bool = roster.size() > 4
 	_roster_vbox.add_theme_constant_override("separation", 2 if compact else 4)
 	var f_sz: int = 12 if compact else 13
@@ -2352,6 +2499,8 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		var is_cuffed: bool = bool(item.get("handcuffed", false))
 		var is_local_row: bool = bool(item.get("is_local", int(item.get("id", -1)) == local_id))
 		var dry_c: int = int(item["dry_fires"])
+		var hp_c: int = int(item.get("hp", max_hp_snap))
+		var hp_m: int = int(item.get("max_hp", max_hp_snap))
 
 		var name_lbl := Label.new()
 		var base_n: String = str(item["name"])
@@ -2359,12 +2508,19 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		name_lbl.custom_minimum_size = Vector2(98 if compact else 88, 0)
 		name_lbl.add_theme_font_size_override("font_size", f_sz)
 
-		var dry_lbl := Label.new()
-		dry_lbl.text = "Boş: %d" % dry_c
-		dry_lbl.custom_minimum_size = Vector2(52, 0)
-		dry_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		dry_lbl.add_theme_font_size_override("font_size", f_sz - 1)
-		dry_lbl.add_theme_color_override("font_color", Color(0.68, 0.72, 0.66) if is_alive else Color(0.45, 0.40, 0.40))
+		var hp_lbl := Label.new()
+		if hp_m > 1:
+			var pips: String = ""
+			for hi in range(hp_m):
+				pips += "●" if (is_alive and hi < hp_c) else "○"
+			hp_lbl.text = pips
+			hp_lbl.add_theme_color_override("font_color", Color(1.0, 0.34, 0.24) if hp_c == 1 else Color(0.42, 0.96, 0.56))
+		else:
+			hp_lbl.text = "Boş: %d" % dry_c
+			hp_lbl.add_theme_color_override("font_color", Color(0.68, 0.72, 0.66) if is_alive else Color(0.45, 0.40, 0.40))
+		hp_lbl.custom_minimum_size = Vector2(52, 0)
+		hp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		hp_lbl.add_theme_font_size_override("font_size", f_sz - 1)
 
 		var status_lbl := Label.new()
 		status_lbl.custom_minimum_size = Vector2(64, 0)
@@ -2389,7 +2545,7 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 			status_lbl.add_theme_color_override("font_color", Color(0.52, 0.48, 0.45))
 
 		row.add_child(name_lbl)
-		row.add_child(dry_lbl)
+		row.add_child(hp_lbl)
 		row.add_child(status_lbl)
 
 
@@ -2406,6 +2562,7 @@ func update_player_cards(cards: Array, can_use: bool) -> void:
 		return
 
 	_cards_panel.visible = true
+	var card_w: int = 108 if cards.size() >= 4 else 124
 	for i in range(cards.size()):
 		var ctype: int = int(cards[i])
 		var title: String = "KELEPÇE\nSıradakini kilitle"
@@ -2428,13 +2585,25 @@ func update_player_cards(cards: Array, can_use: bool) -> void:
 				title = "BİRA\nMermi boşalt"
 				bg = Color(0.38, 0.24, 0.08, 0.92)
 				bd = Color(0.98, 0.80, 0.36, 0.90)
+			MatchController.CardType.INVERTER:
+				title = "DEĞİŞTİRİCİ\nDolu↔Boş"
+				bg = Color(0.24, 0.11, 0.34, 0.94)
+				bd = Color(0.84, 0.56, 1.0, 0.92)
+			MatchController.CardType.HEAVY_ROUND:
+				title = "AĞIR MERMİ\n2x Hasar"
+				bg = Color(0.42, 0.09, 0.09, 0.95)
+				bd = Color(1.0, 0.36, 0.26, 0.96)
+			MatchController.CardType.CIGARETTE:
+				title = "SİGARA\n+1 Can"
+				bg = Color(0.10, 0.30, 0.24, 0.94)
+				bd = Color(0.46, 0.96, 0.74, 0.92)
 
 		var btn := Button.new()
 		btn.text = title
 		if _card_icons.has(ctype):
 			btn.icon = _card_icons[ctype] as Texture2D
 			btn.expand_icon = false
-		_style_button(btn, bg, bd, 11, Vector2(126, 54))
+		_style_button(btn, bg, bd, 10 if cards.size() >= 4 else 11, Vector2(card_w, 54))
 		btn.disabled = not can_use
 		var slot_idx: int = i
 		btn.pressed.connect(func() -> void: card_used.emit(slot_idx))
@@ -2731,6 +2900,56 @@ func clear_toast() -> void:
 		_toast_tween.kill()
 	if _toast_panel:
 		_toast_panel.visible = false
+
+
+func show_shell_sequence_strip(live_count: int, blank_count: int, duration: float = 2.0) -> void:
+	if not _shell_strip_panel or not _shell_strip_hbox:
+		return
+	for child in _shell_strip_hbox.get_children():
+		_shell_strip_hbox.remove_child(child)
+		child.queue_free()
+
+	if _shell_strip_label:
+		_shell_strip_label.text = "%d DOLU  •  %d BOŞ" % [live_count, blank_count]
+
+	for _i in range(live_count):
+		var shell := PanelContainer.new()
+		shell.add_theme_stylebox_override("panel", _make_style(Color(0.88, 0.16, 0.12, 0.98), Color(1.0, 0.56, 0.36, 1.0), 6, 6, 4, 2, true))
+		shell.custom_minimum_size = Vector2(26, 42)
+		var lbl := Label.new()
+		lbl.text = "●"
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_size_override("font_size", 14)
+		lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.62))
+		shell.add_child(lbl)
+		_shell_strip_hbox.add_child(shell)
+
+	for _j in range(blank_count):
+		var blank := PanelContainer.new()
+		blank.add_theme_stylebox_override("panel", _make_style(Color(0.24, 0.25, 0.28, 0.92), Color(0.56, 0.58, 0.62, 0.88), 6, 6, 4, 2, false))
+		blank.custom_minimum_size = Vector2(26, 42)
+		var blbl := Label.new()
+		blbl.text = "○"
+		blbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		blbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		blbl.add_theme_font_size_override("font_size", 14)
+		blbl.add_theme_color_override("font_color", Color(0.76, 0.78, 0.82))
+		blank.add_child(blbl)
+		_shell_strip_hbox.add_child(blank)
+
+	_shell_strip_panel.visible = true
+	_shell_strip_panel.modulate.a = 0.0
+	if _shell_strip_tween and _shell_strip_tween.is_valid():
+		_shell_strip_tween.kill()
+	_shell_strip_tween = create_tween()
+	_shell_strip_tween.tween_property(_shell_strip_panel, "modulate:a", 1.0, 0.16)
+	_shell_strip_tween.tween_interval(maxf(0.5, duration - 0.40))
+	_shell_strip_tween.tween_property(_shell_strip_panel, "modulate:a", 0.0, 0.24)
+	_shell_strip_tween.tween_callback(func() -> void:
+		if _shell_strip_panel:
+			_shell_strip_panel.visible = false
+	)
 
 
 func show_player_emote_2d(text: String, duration: float = 2.0, speaker_name: String = "Sen") -> void:

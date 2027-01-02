@@ -92,6 +92,17 @@ func focus_table_overview() -> void:
 	_tension_target = 0.0
 
 
+func focus_reload_showcase() -> void:
+	_orbit_mode = false
+	_base_pos = Vector3(0.0, 1.24, 0.72)
+	_base_look_target = Vector3(0.0, 1.04, 0.0)
+	_target_fov = 44.0
+	_allow_drag_look = false
+	_drag_yaw_deg = 0.0
+	_drag_pitch_deg = 0.0
+	_tension_target = 0.0
+
+
 func focus_player_turn() -> void:
 	_orbit_mode = false
 	_base_pos = Vector3(0.0, 1.44, 1.16)

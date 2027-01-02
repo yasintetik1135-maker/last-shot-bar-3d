@@ -40,6 +40,7 @@ func _ready() -> void:
 	match_controller.player_cards_updated.connect(main_hud.update_player_cards)
 	match_controller.toast_requested.connect(main_hud.show_toast)
 	match_controller.clear_toast_requested.connect(main_hud.clear_toast)
+	match_controller.shell_sequence_requested.connect(main_hud.show_shell_sequence_strip)
 	match_controller.spectator_mode_changed.connect(main_hud.set_spectator_mode)
 	match_controller.spectator_target_changed.connect(main_hud.update_spectator_target)
 	match_controller.eyelids_open_requested.connect(main_hud.open_eyelids)

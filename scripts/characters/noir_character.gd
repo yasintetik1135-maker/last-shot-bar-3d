@@ -105,6 +105,23 @@ var _elim_tween: Tween
 var _arm_tween: Tween
 var _left_arm_tween: Tween
 var _emote_tween: Tween
+var _flinch_tween: Tween
+
+# Smooth Head Tracking state
+var _has_look_target: bool = false
+var _look_target_world: Vector3 = Vector3.ZERO
+var _head_yaw_deg: float = 0.0
+var _head_pitch_deg: float = -6.0
+
+# 3D HP Chips / LEDs placed on the table right in front of this character
+var _hp_rack_root: Node3D
+var _hp_chip_mats: Array[StandardMaterial3D] = []
+var _hp_max: int = 3
+var _hp_cur: int = 3
+
+# Damage flash & cigarette smoke FX
+var _cig_smoke: GPUParticles3D
+var _hit_flash_light: OmniLight3D
 
 
 func _ready() -> void:
@@ -119,24 +136,40 @@ func _process(delta: float) -> void:
 		return
 	_time += delta
 
-	# Calm, eerie breathing on TorsoPivot
-	if _torso_pivot:
+	# Calm, eerie breathing on TorsoPivot (subtle vertical lift + gentle shoulder roll)
+	if _torso_pivot and (_flinch_tween == null or not _flinch_tween.is_valid()):
 		var breath: float = sin(_time * 1.45)
-		_torso_pivot.position.y = _base_torso_y + breath * 0.007
-		_torso_pivot.rotation.x = deg_to_rad(2.5 + breath * 1.0)
+		_torso_pivot.position.y = _base_torso_y + breath * 0.0085
+		_torso_pivot.rotation.x = deg_to_rad(2.4 + breath * 1.15)
+		_torso_pivot.rotation.z = deg_to_rad(sin(_time * 0.72) * 0.75)
 
-	# Subtle watchful head glance (steadier when aiming)
+	# Smooth Head Tracking toward active shooter / aimed target (no frozen statues!)
 	if _head_pivot:
-		var amp: float = 2.0 if (current_arm_pose == ArmPose.AIM_TEMPLE or current_arm_pose == ArmPose.AIM_TARGET) else (4.0 if is_active_turn else 9.0)
-		var yaw: float = sin(_time * 0.55) * amp + sin(_time * 0.23) * (amp * 0.45)
-		var pitch: float = -6.0 + cos(_time * 0.72) * 2.0
-		_head_pivot.rotation_degrees = Vector3(pitch, yaw, sin(_time * 0.4) * 1.4)
+		var target_yaw: float = 0.0
+		var target_pitch: float = -6.0
+		if _has_look_target and current_arm_pose != ArmPose.AIM_TEMPLE:
+			var local_look: Vector3 = _torso_pivot.to_local(_look_target_world) - _head_pivot.position
+			if local_look.length_squared() > 0.02:
+				# Character faces -Z locally
+				var raw_yaw: float = rad_to_deg(atan2(-local_look.x, -local_look.z))
+				var flat_d: float = maxf(0.05, sqrt(local_look.x * local_look.x + local_look.z * local_look.z))
+				var raw_pitch: float = rad_to_deg(atan2(local_look.y, flat_d))
+				target_yaw = clampf(raw_yaw, -48.0, 48.0)
+				target_pitch = clampf(raw_pitch - 2.0, -18.0, 12.0)
+		else:
+			var amp: float = 2.5 if (current_arm_pose == ArmPose.AIM_TEMPLE or current_arm_pose == ArmPose.AIM_TARGET) else (4.5 if is_active_turn else 9.5)
+			target_yaw = sin(_time * 0.58) * amp + sin(_time * 0.25) * (amp * 0.45)
+			target_pitch = -5.5 + cos(_time * 0.76) * 2.2
+		var head_blend: float = clampf(delta * 5.2, 0.0, 1.0)
+		_head_yaw_deg = lerpf(_head_yaw_deg, target_yaw, head_blend)
+		_head_pitch_deg = lerpf(_head_pitch_deg, target_pitch, head_blend)
+		_head_pivot.rotation_degrees = Vector3(_head_pitch_deg, _head_yaw_deg, sin(_time * 0.44) * 1.4)
 
 	# Smoothly keep WeaponSocket oriented toward temple or target every frame
 	if _weapon_socket:
 		var blend: float = clampf(delta * 18.0, 0.0, 1.0)
 		if current_arm_pose == ArmPose.AIM_TEMPLE and _head_pivot:
-			var temple_world: Vector3 = _head_pivot.to_global(Vector3(0.08, 0.11, -0.01))
+			var temple_world: Vector3 = _head_pivot.to_global(Vector3(0.095, 0.105, -0.02))
 			var sock_pos: Vector3 = _weapon_socket.global_position
 			if sock_pos.distance_squared_to(temple_world) > 0.001:
 				var desired_xf := Transform3D(Basis(), sock_pos).looking_at(temple_world, Vector3.UP)
@@ -151,11 +184,11 @@ func _process(delta: float) -> void:
 				var tgt_q2: Quaternion = desired_xf2.basis.get_rotation_quaternion()
 				_weapon_socket.global_transform = Transform3D(Basis(cur_q2.slerp(tgt_q2, blend)), sock_pos2)
 
-	# Pulsing bright green [HEDEF SEÇ] marker when selecting target
+	# Pulsing bright green [HEDEF SEÇ] marker cleanly ABOVE hat top (max hat top ~1.59m)
 	if _target_highlighted and not _first_person_hidden and _target_marker_root:
-		var pulse: float = 1.0 + sin(_time * 6.5) * 0.08
+		var pulse: float = 1.0 + sin(_time * 6.5) * 0.06
 		_target_marker_root.scale = Vector3.ONE * pulse
-		_target_marker_root.position.y = 1.73 + sin(_time * 4.5) * 0.016
+		_target_marker_root.position.y = 1.76 + sin(_time * 4.5) * 0.014
 
 	# Keep compact 3-link handcuff chain anchored strictly between the character's two wrists
 	if _is_handcuffed:
@@ -240,7 +273,10 @@ func _build_character() -> void:
 	var mat_skin_shadow := _make_mat(Color(0.46, 0.36, 0.31), 0.78, 0.0)
 	var mat_eye := _make_mat(Color(0.04, 0.035, 0.035), 0.14, 0.15)
 	var mat_brass := _make_mat(Color(0.86, 0.68, 0.28), 0.25, 0.90)
-	var mat_mask := _make_mat(Color(0.92, 0.88, 0.81), 0.28, 0.08)
+	var mat_mask := _make_mat(Color(0.82, 0.77, 0.71), 0.36, 0.04)
+	mat_mask.clearcoat_enabled = true
+	mat_mask.clearcoat = 0.22
+	mat_mask.clearcoat_roughness = 0.32
 	var mat_smoked_glass := _make_mat(Color(0.05, 0.05, 0.06, 0.88), 0.08, 0.35)
 	mat_smoked_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
@@ -329,7 +365,9 @@ func _build_character() -> void:
 		Style.FEDORA_DETECTIVE:
 			_attach_glb(_head_pivot, "HatFedoraGLB", MODEL_HAT_FEDORA, mat_map, true)
 		Style.MASQUERADE_MASK:
-			_attach_glb(_head_pivot, "MaskNoirGLB", MODEL_MASK_NOIR, mat_map, true)
+			var mask_inst: Node3D = _attach_glb(_head_pivot, "MaskNoirGLB", MODEL_MASK_NOIR, mat_map, true)
+			mask_inst.position = Vector3(0.0, -0.006, 0.016)
+			mask_inst.scale = Vector3(0.95, 0.96, 0.90)
 		Style.FLATCAP_GLASSES:
 			_attach_glb(_head_pivot, "HatFlatcapGLB", MODEL_HAT_FLATCAP, mat_map, true)
 		Style.BOWLER_MONOCLE:
@@ -338,6 +376,58 @@ func _build_character() -> void:
 	# Optional smoked brass-rimmed Noir glasses (can be combined with ANY hat style!)
 	if glasses_enabled:
 		_attach_glb(_head_pivot, "GlassesNoirGLB", MODEL_GLASSES_NOIR, mat_map, false)
+
+	# Cigarette smoke burst for SİGARA (+1 Can) card
+	_cig_smoke = GPUParticles3D.new()
+	_cig_smoke.name = "CigaretteSmokeFX"
+	_cig_smoke.position = Vector3(0.0, 0.02, -0.14)
+	_cig_smoke.amount = 18
+	_cig_smoke.lifetime = 1.6
+	_cig_smoke.one_shot = true
+	_cig_smoke.explosiveness = 0.25
+	_cig_smoke.emitting = false
+	_cig_smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var cig_proc := ParticleProcessMaterial.new()
+	cig_proc.direction = Vector3(0.0, 1.0, -0.5)
+	cig_proc.spread = 28.0
+	cig_proc.gravity = Vector3(0.0, 0.22, 0.0)
+	cig_proc.initial_velocity_min = 0.14
+	cig_proc.initial_velocity_max = 0.34
+	cig_proc.scale_min = 0.7
+	cig_proc.scale_max = 1.8
+	cig_proc.color = Color(0.84, 0.86, 0.90, 0.62)
+	_cig_smoke.process_material = cig_proc
+	var cig_grad_tex := GradientTexture2D.new()
+	cig_grad_tex.width = 24
+	cig_grad_tex.height = 24
+	cig_grad_tex.fill = GradientTexture2D.FILL_RADIAL
+	cig_grad_tex.fill_from = Vector2(0.5, 0.5)
+	cig_grad_tex.fill_to = Vector2(0.5, 0.0)
+	var cig_grad := Gradient.new()
+	cig_grad.offsets = PackedFloat32Array([0.0, 0.6, 1.0])
+	cig_grad.colors = PackedColorArray([Color(0.92, 0.92, 0.95, 0.72), Color(0.75, 0.75, 0.78, 0.28), Color(0.6, 0.6, 0.62, 0.0)])
+	cig_grad_tex.gradient = cig_grad
+	var cig_mat := StandardMaterial3D.new()
+	cig_mat.albedo_texture = cig_grad_tex
+	cig_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cig_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	cig_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	cig_mat.vertex_color_use_as_albedo = true
+	var cig_quad := QuadMesh.new()
+	cig_quad.size = Vector2(0.08, 0.08)
+	cig_quad.material = cig_mat
+	_cig_smoke.draw_pass_1 = cig_quad
+	_head_pivot.add_child(_cig_smoke)
+
+	# Brief red spark light for non-lethal damage hit feedback
+	_hit_flash_light = OmniLight3D.new()
+	_hit_flash_light.name = "DamageHitFlashLight"
+	_hit_flash_light.light_color = Color(1.0, 0.18, 0.10)
+	_hit_flash_light.light_energy = 0.0
+	_hit_flash_light.omni_range = 1.2
+	_hit_flash_light.shadow_enabled = false
+	_hit_flash_light.position = Vector3(0.0, 0.08, -0.18)
+	_head_pivot.add_child(_hit_flash_light)
 
 	# Compact 3D Billboard Speech Bubble above character head (above hats & clear of top HUD)
 	var speech_root := Node3D.new()
@@ -425,18 +515,18 @@ func _build_character() -> void:
 		link_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_handcuff_chain_links.append(link_mi)
 
-	# Bright green pulsing [HEDEF SEÇ] indicator for target shooting
+	# Bright green pulsing [HEDEF SEÇ] indicator cleanly ABOVE hat brim (never clips forehead/mask or neon sign)
 	_target_marker_root = Node3D.new()
 	_target_marker_root.name = "TargetSelectMarker"
-	_target_marker_root.position = Vector3(0.0, 1.73, -0.02)
+	_target_marker_root.position = Vector3(0.0, 1.76, -0.02)
 	_target_marker_root.visible = false
 	add_child(_target_marker_root)
 
 	var ring_mi := MeshInstance3D.new()
 	ring_mi.name = "TargetHalo"
 	var halo_torus := TorusMesh.new()
-	halo_torus.inner_radius = 0.145
-	halo_torus.outer_radius = 0.172
+	halo_torus.inner_radius = 0.118
+	halo_torus.outer_radius = 0.136
 	halo_torus.rings = 24
 	halo_torus.ring_segments = 8
 	ring_mi.mesh = halo_torus
@@ -444,19 +534,19 @@ func _build_character() -> void:
 	_target_halo_mat.albedo_color = Color(0.24, 1.0, 0.46)
 	_target_halo_mat.emission_enabled = true
 	_target_halo_mat.emission = Color(0.18, 0.96, 0.42)
-	_target_halo_mat.emission_energy_multiplier = 3.2
+	_target_halo_mat.emission_energy_multiplier = 3.0
 	_target_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	ring_mi.material_override = _target_halo_mat
-	ring_mi.position = Vector3(0.0, -0.08, 0.0)
+	ring_mi.position = Vector3(0.0, -0.04, 0.0)
 	ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_target_marker_root.add_child(ring_mi)
 
 	_target_marker_label = Label3D.new()
 	_target_marker_label.name = "TargetLabel3D"
-	_target_marker_label.position = Vector3(0.0, 0.02, 0.0)
+	_target_marker_label.position = Vector3(0.0, 0.06, 0.0)
 	_target_marker_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_target_marker_label.font_size = 21
-	_target_marker_label.pixel_size = 0.00135
+	_target_marker_label.font_size = 19
+	_target_marker_label.pixel_size = 0.00112
 	_target_marker_label.modulate = Color(0.38, 1.0, 0.56, 1.0)
 	_target_marker_label.outline_modulate = Color(0.02, 0.12, 0.05, 0.98)
 	_target_marker_label.outline_size = 7
@@ -465,6 +555,36 @@ func _build_character() -> void:
 	_target_marker_label.render_priority = 3
 	_target_marker_label.text = "[HEDEF SEÇ]\n%s" % character_name
 	_target_marker_root.add_child(_target_marker_label)
+
+	# 3D HP LED Chip Rack resting cleanly on the polished mahogany table rim in front of this character
+	_hp_rack_root = Node3D.new()
+	_hp_rack_root.name = "TableHpChipRack"
+	_hp_rack_root.position = Vector3(0.0, 0.832, -0.56)
+	add_child(_hp_rack_root)
+
+	var rack_base_mat := _make_mat(Color(0.08, 0.07, 0.065), 0.55, 0.35)
+	var rack_box := BoxMesh.new()
+	rack_box.size = Vector3(0.155, 0.014, 0.042)
+	var rack_mi := _add_mesh(_hp_rack_root, "HpRackBase", rack_box, Vector3.ZERO, Vector3.ZERO, rack_base_mat)
+	rack_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	_hp_chip_mats.clear()
+	var chip_mesh := CylinderMesh.new()
+	chip_mesh.top_radius = 0.0155
+	chip_mesh.bottom_radius = 0.0165
+	chip_mesh.height = 0.012
+	chip_mesh.radial_segments = 16
+	for ci in range(3):
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = Color(0.18, 0.96, 0.42)
+		cmat.emission_enabled = true
+		cmat.emission = Color(0.14, 0.92, 0.36)
+		cmat.emission_energy_multiplier = 2.4
+		cmat.roughness = 0.25
+		var cx: float = float(ci - 1) * 0.044
+		var cmi := _add_mesh(_hp_rack_root, "HpChip_%d" % ci, chip_mesh, Vector3(cx, 0.012, 0.0), Vector3.ZERO, cmat)
+		cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_hp_chip_mats.append(cmat)
 
 
 func _build_articulated_arm(side: float, mat_map: Dictionary) -> Dictionary:
@@ -549,9 +669,9 @@ func set_arm_pose(pose: ArmPose, duration: float = 0.36) -> void:
 			elbow_rot = Vector3(64.0, 8.0, -32.0)
 			socket_rot = Vector3(-86.0, 26.0, 10.0)
 		ArmPose.AIM_TEMPLE:
-			# Elbow at (+0.46, 1.08, -0.08), hand at (+0.48, 1.35, +0.03) — muzzle stops outside right temple
-			shoulder_rot = Vector3(24.0, 10.0, 72.0)
-			elbow_rot = Vector3(-14.0, 0.0, 108.0)
+			# Solved kinematics: elbow=(+0.46, 1.15, +0.07), hand=(+0.33, 1.38, -0.03) — muzzle stops cleanly beside right temple!
+			shoulder_rot = Vector3(10.0, -20.0, 90.0)
+			elbow_rot = Vector3(-30.0, 0.0, 130.0)
 			socket_rot = Vector3(0.0, 90.0, 0.0)
 		ArmPose.AIM_TARGET:
 			# Dynamic azimuth toward target in character local space
@@ -590,10 +710,63 @@ func set_aim_target_world(target_world_pos: Vector3) -> void:
 	_aim_target_world = target_world_pos
 
 
+func set_look_target_world(target_world_pos: Vector3) -> void:
+	_has_look_target = true
+	_look_target_world = target_world_pos
+
+
+func clear_look_target() -> void:
+	_has_look_target = false
+
+
+func set_hp_display(cur_hp: int, max_hp: int) -> void:
+	_hp_max = clampi(max_hp, 1, 3)
+	_hp_cur = clampi(cur_hp, 0, _hp_max)
+	if not _hp_rack_root:
+		return
+	_hp_rack_root.visible = not is_eliminated
+	for i in range(_hp_chip_mats.size()):
+		var chip_node := _hp_rack_root.get_node_or_null("HpChip_%d" % i) as MeshInstance3D
+		if chip_node:
+			chip_node.visible = (i < _hp_max)
+		var mat: StandardMaterial3D = _hp_chip_mats[i]
+		if i < _hp_cur:
+			var is_low: bool = (_hp_cur == 1)
+			var col := Color(1.0, 0.28, 0.20) if is_low else Color(0.20, 0.96, 0.46)
+			mat.albedo_color = col
+			mat.emission_enabled = true
+			mat.emission = col
+			mat.emission_energy_multiplier = 2.6 if is_low else 2.2
+		else:
+			mat.albedo_color = Color(0.14, 0.12, 0.12)
+			mat.emission_enabled = false
+
+
+func play_damage_flinch(damage: int = 1) -> void:
+	if is_eliminated or not _torso_pivot:
+		return
+	if _flinch_tween and _flinch_tween.is_valid():
+		_flinch_tween.kill()
+	if _hit_flash_light:
+		_hit_flash_light.light_energy = 4.2 if damage >= 2 else 2.8
+		var ltw := create_tween()
+		ltw.tween_property(_hit_flash_light, "light_energy", 0.0, 0.34).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	var kick: float = -24.0 if damage >= 2 else -16.0
+	_flinch_tween = create_tween()
+	_flinch_tween.tween_property(_torso_pivot, "rotation_degrees:x", kick, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_flinch_tween.tween_property(_torso_pivot, "rotation_degrees:x", 2.4, 0.36).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
+
+
+func play_cigarette_smoke() -> void:
+	if _cig_smoke and not is_eliminated:
+		_cig_smoke.restart()
+		_cig_smoke.emitting = true
+
+
 func _align_socket_to_own_temple() -> void:
 	if not _weapon_socket or not _head_pivot:
 		return
-	var head_center_world: Vector3 = _head_pivot.to_global(Vector3(0.08, 0.11, -0.01))
+	var head_center_world: Vector3 = _head_pivot.to_global(Vector3(0.095, 0.105, -0.02))
 	var sock_pos: Vector3 = _weapon_socket.global_position
 	if sock_pos.distance_squared_to(head_center_world) > 0.001:
 		_weapon_socket.look_at(head_center_world, Vector3.UP)
@@ -811,6 +984,8 @@ func play_eliminate_animation() -> void:
 		_left_cuff_ring.visible = false
 	if _right_cuff_ring:
 		_right_cuff_ring.visible = false
+	set_hp_display(0, _hp_max)
+	clear_look_target()
 	var speech_root := get_node_or_null("SpeechBubbleRoot") as Node3D
 	if speech_root:
 		speech_root.visible = false

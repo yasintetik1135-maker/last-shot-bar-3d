@@ -25,6 +25,18 @@ const TEX_WALNUT_DIFF: Texture2D = preload("res://assets/textures/revolver/walnu
 const TEX_WALNUT_NOR: Texture2D = preload("res://assets/textures/revolver/walnut_nor.jpg")
 const TEX_WALNUT_ROUGH: Texture2D = preload("res://assets/textures/revolver/walnut_rough.jpg")
 
+const MODEL_FPS_HAND_RIGHT: PackedScene = preload("res://assets/models/char_hand_right.glb")
+const MODEL_FPS_FOREARM: PackedScene = preload("res://assets/models/char_forearm.glb")
+const TEX_GLOVE_DIFF: Texture2D = preload("res://assets/textures/characters/glove_leather_diff.jpg")
+const TEX_GLOVE_NOR: Texture2D = preload("res://assets/textures/characters/glove_leather_nor.jpg")
+const TEX_GLOVE_ROUGH: Texture2D = preload("res://assets/textures/characters/glove_leather_rough.jpg")
+const TEX_SUIT_DIFF: Texture2D = preload("res://assets/textures/characters/suit_wool_diff.jpg")
+const TEX_SUIT_NOR: Texture2D = preload("res://assets/textures/characters/suit_wool_nor.jpg")
+const TEX_SUIT_ROUGH: Texture2D = preload("res://assets/textures/characters/suit_wool_rough.jpg")
+const TEX_SHIRT_DIFF: Texture2D = preload("res://assets/textures/characters/shirt_linen_diff.jpg")
+const TEX_SHIRT_NOR: Texture2D = preload("res://assets/textures/characters/shirt_linen_nor.jpg")
+const TEX_SHIRT_ROUGH: Texture2D = preload("res://assets/textures/characters/shirt_linen_rough.jpg")
+
 @export var loaded_chambers: Array[int] = [0]
 @export var heroic_scale: float = 1.32
 
@@ -42,6 +54,11 @@ var _muzzle_flash_root: Node3D
 var _muzzle_flash_mat: StandardMaterial3D
 var _muzzle_smoke: GPUParticles3D
 var _muzzle_sparks: GPUParticles3D
+var _heavy_glow_light: OmniLight3D
+var _heavy_glow_ring: MeshInstance3D
+var _heavy_glow_mat: StandardMaterial3D
+var _heavy_glow_active: bool = false
+var _fps_hand_root: Node3D
 var _bullet_nodes: Array[Node3D] = []
 
 var _mat_gunmetal: StandardMaterial3D
@@ -65,28 +82,29 @@ func _ready() -> void:
 	scale = Vector3.ONE * heroic_scale
 	_create_materials()
 	_build_revolver_hierarchy()
+	_build_fps_hand()
 	_refresh_loaded_visuals()
 
 
 func _create_materials() -> void:
-	# Rich blued gunmetal steel driven by CC0 512x512 metal PBR maps (catches warm bar rim light)
+	# Balanced satin blued gunmetal steel (avoids pitch-black + harsh white stripe reflections on Mobile Vulkan)
 	_mat_gunmetal = StandardMaterial3D.new()
-	_mat_gunmetal.albedo_color = Color(0.54, 0.58, 0.64)
+	_mat_gunmetal.albedo_color = Color(0.58, 0.62, 0.68)
 	_mat_gunmetal.albedo_texture = TEX_GUNMETAL_DIFF
-	_mat_gunmetal.metallic = 0.88
-	_mat_gunmetal.roughness = 0.34
+	_mat_gunmetal.metallic = 0.64
+	_mat_gunmetal.roughness = 0.48
 	_mat_gunmetal.roughness_texture = TEX_GUNMETAL_ROUGH
 	_mat_gunmetal.normal_enabled = true
 	_mat_gunmetal.normal_texture = TEX_GUNMETAL_NOR
-	_mat_gunmetal.normal_scale = 0.22
+	_mat_gunmetal.normal_scale = 0.24
 	_mat_gunmetal.uv1_scale = Vector3(3.0, 3.0, 1.0)
 
 	# Deeper blued steel for top rib, underlug, trigger guard & grip tang
 	_mat_gunmetal_dark = StandardMaterial3D.new()
-	_mat_gunmetal_dark.albedo_color = Color(0.32, 0.36, 0.42)
+	_mat_gunmetal_dark.albedo_color = Color(0.42, 0.46, 0.52)
 	_mat_gunmetal_dark.albedo_texture = TEX_GUNMETAL_DIFF
-	_mat_gunmetal_dark.metallic = 0.88
-	_mat_gunmetal_dark.roughness = 0.32
+	_mat_gunmetal_dark.metallic = 0.66
+	_mat_gunmetal_dark.roughness = 0.46
 	_mat_gunmetal_dark.roughness_texture = TEX_GUNMETAL_ROUGH
 	_mat_gunmetal_dark.normal_enabled = true
 	_mat_gunmetal_dark.normal_texture = TEX_GUNMETAL_NOR
@@ -95,32 +113,32 @@ func _create_materials() -> void:
 
 	# Brushed satin steel accents (hammer, trigger, crane, ejector rod, extractor star)
 	_mat_steel_bright = StandardMaterial3D.new()
-	_mat_steel_bright.albedo_color = Color(0.68, 0.72, 0.78)
-	_mat_steel_bright.metallic = 0.88
-	_mat_steel_bright.roughness = 0.28
+	_mat_steel_bright.albedo_color = Color(0.72, 0.76, 0.80)
+	_mat_steel_bright.metallic = 0.68
+	_mat_steel_bright.roughness = 0.38
 	_mat_steel_bright.normal_enabled = true
 	_mat_steel_bright.normal_texture = TEX_GUNMETAL_NOR
-	_mat_steel_bright.normal_scale = 0.14
+	_mat_steel_bright.normal_scale = 0.16
 	_mat_steel_bright.uv1_scale = Vector3(4.0, 4.0, 1.0)
 
 	_mat_dark_bore = StandardMaterial3D.new()
-	_mat_dark_bore.albedo_color = Color(0.02, 0.018, 0.018)
-	_mat_dark_bore.metallic = 0.20
-	_mat_dark_bore.roughness = 0.92
+	_mat_dark_bore.albedo_color = Color(0.03, 0.025, 0.025)
+	_mat_dark_bore.metallic = 0.15
+	_mat_dark_bore.roughness = 0.90
 
 	# Varnished walnut wood grain PBR maps for ergonomic curved grip
 	_mat_wood_grip = StandardMaterial3D.new()
-	_mat_wood_grip.albedo_color = Color(0.86, 0.60, 0.40)
+	_mat_wood_grip.albedo_color = Color(0.90, 0.64, 0.42)
 	_mat_wood_grip.albedo_texture = TEX_WALNUT_DIFF
-	_mat_wood_grip.metallic = 0.04
-	_mat_wood_grip.roughness = 0.36
+	_mat_wood_grip.metallic = 0.02
+	_mat_wood_grip.roughness = 0.44
 	_mat_wood_grip.roughness_texture = TEX_WALNUT_ROUGH
 	_mat_wood_grip.clearcoat_enabled = true
-	_mat_wood_grip.clearcoat = 0.40
-	_mat_wood_grip.clearcoat_roughness = 0.24
+	_mat_wood_grip.clearcoat = 0.26
+	_mat_wood_grip.clearcoat_roughness = 0.30
 	_mat_wood_grip.normal_enabled = true
 	_mat_wood_grip.normal_texture = TEX_WALNUT_NOR
-	_mat_wood_grip.normal_scale = 0.34
+	_mat_wood_grip.normal_scale = 0.36
 	_mat_wood_grip.uv1_scale = Vector3(2.2, 2.2, 1.0)
 
 	# Darker tactile checkered-grain grip side panels
@@ -412,6 +430,126 @@ func _build_muzzle_fx() -> void:
 	_muzzle_sparks.draw_pass_1 = spark_quad
 	_muzzle_point.add_child(_muzzle_sparks)
 
+	# Heavy Round (AĞIR MERMİ 2x) red-hot muzzle ring & light
+	_heavy_glow_mat = StandardMaterial3D.new()
+	_heavy_glow_mat.albedo_color = Color(1.0, 0.28, 0.12, 0.92)
+	_heavy_glow_mat.emission_enabled = true
+	_heavy_glow_mat.emission = Color(1.0, 0.22, 0.06)
+	_heavy_glow_mat.emission_energy_multiplier = 3.6
+	_heavy_glow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_heavy_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	_heavy_glow_ring = MeshInstance3D.new()
+	_heavy_glow_ring.name = "HeavyRoundMuzzleRing"
+	var h_torus := TorusMesh.new()
+	h_torus.inner_radius = 0.0085
+	h_torus.outer_radius = 0.0155
+	h_torus.rings = 16
+	h_torus.ring_segments = 8
+	_heavy_glow_ring.mesh = h_torus
+	_heavy_glow_ring.material_override = _heavy_glow_mat
+	_heavy_glow_ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	_heavy_glow_ring.position = Vector3(0.0, 0.0, 0.006)
+	_heavy_glow_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_heavy_glow_ring.visible = false
+	_muzzle_point.add_child(_heavy_glow_ring)
+
+	_heavy_glow_light = OmniLight3D.new()
+	_heavy_glow_light.name = "HeavyRoundMuzzleLight"
+	_heavy_glow_light.light_color = Color(1.0, 0.26, 0.08)
+	_heavy_glow_light.light_energy = 0.0
+	_heavy_glow_light.omni_range = 0.55
+	_heavy_glow_light.shadow_enabled = false
+	_muzzle_point.add_child(_heavy_glow_light)
+
+
+func _make_fps_pbr_mat(diff: Texture2D, nor: Texture2D, rough: Texture2D, tint: Color, roughness: float, normal_scale: float, metallic: float, uv_scale: Vector3) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = tint
+	mat.albedo_texture = diff
+	mat.roughness = roughness
+	mat.roughness_texture = rough
+	mat.metallic = metallic
+	mat.normal_enabled = true
+	mat.normal_texture = nor
+	mat.normal_scale = normal_scale
+	mat.uv1_scale = uv_scale
+	return mat
+
+
+func _apply_fps_hand_materials(node: Node, mat_map: Dictionary) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var surf_mat: Material = mi.mesh.surface_get_material(s)
+				if surf_mat == null:
+					surf_mat = mi.get_active_material(s)
+				if surf_mat != null:
+					var mname: String = surf_mat.resource_name
+					if mname.contains("."):
+						mname = mname.split(".")[0]
+					if mat_map.has(mname):
+						mi.set_surface_override_material(s, mat_map[mname] as Material)
+	for child in node.get_children():
+		_apply_fps_hand_materials(child, mat_map)
+
+
+func _build_fps_hand() -> void:
+	# Leather-gloved right hand + linen shirt cuff + suit jacket sleeve cuff locked tightly to walnut grip
+	_fps_hand_root = Node3D.new()
+	_fps_hand_root.name = "FPSGlovedHand"
+	_fps_hand_root.visible = false
+	add_child(_fps_hand_root)
+
+	var mat_glove := _make_fps_pbr_mat(TEX_GLOVE_DIFF, TEX_GLOVE_NOR, TEX_GLOVE_ROUGH, Color(0.42, 0.34, 0.30), 0.44, 0.55, 0.06, Vector3(2.4, 2.4, 1.0))
+	var mat_coat := _make_fps_pbr_mat(TEX_SUIT_DIFF, TEX_SUIT_NOR, TEX_SUIT_ROUGH, Color(0.28, 0.20, 0.16) * 1.35, 0.84, 0.52, 0.02, Vector3(2.2, 2.2, 1.0))
+	var mat_shirt := _make_fps_pbr_mat(TEX_SHIRT_DIFF, TEX_SHIRT_NOR, TEX_SHIRT_ROUGH, Color(0.92, 0.88, 0.82), 0.78, 0.40, 0.0, Vector3(3.0, 3.0, 1.0))
+	var mat_brass := StandardMaterial3D.new()
+	mat_brass.albedo_color = Color(0.86, 0.68, 0.28)
+	mat_brass.roughness = 0.26
+	mat_brass.metallic = 0.88
+
+	var hand_mats: Dictionary = {
+		"MatGlove": mat_glove,
+		"MatCoat": mat_coat,
+		"MatCoatTrim": mat_coat,
+		"MatShirt": mat_shirt,
+		"MatBrass": mat_brass,
+	}
+
+	# Hand grips the walnut handle around (0.0, -0.048, +0.068)
+	var hand_inst := MODEL_FPS_HAND_RIGHT.instantiate() as Node3D
+	hand_inst.name = "FPSHandMesh"
+	hand_inst.position = Vector3(0.012, -0.052, 0.072)
+	hand_inst.rotation_degrees = Vector3(80.0, 0.0, 0.0)
+	hand_inst.scale = Vector3(1.12, 1.12, 1.12)
+	_apply_fps_hand_materials(hand_inst, hand_mats)
+	_fps_hand_root.add_child(hand_inst)
+
+	# Forearm + linen shirt cuff + suit sleeve angled naturally back toward lower-right player shoulder
+	var forearm_inst := MODEL_FPS_FOREARM.instantiate() as Node3D
+	forearm_inst.name = "FPSForearmMesh"
+	forearm_inst.position = Vector3(0.018, -0.088, 0.305)
+	forearm_inst.rotation_degrees = Vector3(98.0, -6.0, 0.0)
+	forearm_inst.scale = Vector3(1.06, 1.06, 1.06)
+	_apply_fps_hand_materials(forearm_inst, hand_mats)
+	_fps_hand_root.add_child(forearm_inst)
+
+
+func set_fps_hand_visible(show_hand: bool) -> void:
+	if _fps_hand_root:
+		_fps_hand_root.visible = show_hand
+
+
+func set_heavy_round_glow(active: bool) -> void:
+	_heavy_glow_active = active
+	if _heavy_glow_ring:
+		_heavy_glow_ring.visible = active
+	if _heavy_glow_light:
+		_heavy_glow_light.light_energy = 1.65 if active else 0.0
+
 
 func _refresh_loaded_visuals() -> void:
 	for i in range(_bullet_nodes.size()):
@@ -670,6 +808,27 @@ var _optimistic_spinning: bool = false
 func _process(delta: float) -> void:
 	if _optimistic_spinning and _cylinder_pivot:
 		_cylinder_pivot.rotation.z -= delta * 18.0
+	if _heavy_glow_active and _heavy_glow_light and _heavy_glow_mat:
+		var pulse: float = 0.85 + 0.35 * sin(Time.get_ticks_msec() * 0.012)
+		_heavy_glow_light.light_energy = 1.65 * pulse
+		_heavy_glow_mat.emission_energy_multiplier = 3.2 * pulse
+
+
+func invert_current_chamber() -> bool:
+	if loaded_chambers.has(current_chamber):
+		loaded_chambers.erase(current_chamber)
+	else:
+		loaded_chambers.append(current_chamber)
+	_refresh_loaded_visuals()
+	return loaded_chambers.has(current_chamber)
+
+
+func consume_current_chamber() -> bool:
+	var was_loaded: bool = loaded_chambers.has(current_chamber)
+	if was_loaded:
+		loaded_chambers.erase(current_chamber)
+		_refresh_loaded_visuals()
+	return was_loaded
 
 
 func eject_current_chamber() -> Dictionary:

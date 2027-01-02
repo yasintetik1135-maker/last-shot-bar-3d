@@ -121,6 +121,7 @@ var _cards_hbox: HBoxContainer
 # Action Bar + Target Selection Bar (Bottom-Center)
 var _center_bottom_vbox: VBoxContainer
 var _target_panel: PanelContainer
+var _target_hdr_label: Label
 var _target_hbox: HBoxContainer
 var _action_bar: HBoxContainer
 var _spin_btn: Button
@@ -142,7 +143,6 @@ var _lobby_preset_escalating_btn: Button
 var _lobby_preset_cards_btn: Button
 var _lobby_mode_btn: Button
 var _lobby_bullet_btns: Array[Button] = []
-var _lobby_hp_btns: Array[Button] = []
 var _lobby_esc_btn: Button
 var _lobby_cards_btn: Button
 var _lobby_fill_bots_btn: Button
@@ -188,7 +188,6 @@ var _overlay_offline_controls: VBoxContainer
 var _mode_buckshot_btn: Button
 var _mode_classic_btn: Button
 var _mode_escalating_btn: Button
-var _hp_btns: Array[Button] = []
 var _bullet_btns: Array[Button] = []
 var _escalating_toggle_btn: Button
 var _cards_toggle_btn: Button
@@ -200,7 +199,6 @@ var _overlay_menu_btn: Button
 
 var _ui_mode: UIMode = UIMode.MAIN_MENU
 var _selected_mode: int = MatchController.RuleMode.BUCKSHOT
-var _selected_hp: int = 3
 var _selected_bullets: int = 2
 var _escalating_table: bool = false
 var _bar_cards_enabled: bool = true
@@ -459,8 +457,9 @@ func _build_card_icons() -> void:
 	_card_icons[MatchController.CardType.MAGNIFIER] = _make_card_icon_magnifier()
 	_card_icons[MatchController.CardType.BEER] = _make_card_icon_beer()
 	_card_icons[MatchController.CardType.INVERTER] = _make_card_icon_inverter()
-	_card_icons[MatchController.CardType.HEAVY_ROUND] = _make_card_icon_heavy()
-	_card_icons[MatchController.CardType.CIGARETTE] = _make_card_icon_cigarette()
+	_card_icons[MatchController.CardType.THIEF] = _make_card_icon_thief()
+	_card_icons[MatchController.CardType.SHUFFLE] = _make_card_icon_shuffle()
+	_card_icons[MatchController.CardType.WHISPER] = _make_card_icon_whisper()
 
 
 func _make_card_icon_inverter() -> ImageTexture:
@@ -474,29 +473,47 @@ func _make_card_icon_inverter() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
-func _make_card_icon_heavy() -> ImageTexture:
+func _make_card_icon_thief() -> ImageTexture:
 	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
-	var brass := Color(0.96, 0.72, 0.24, 1.0)
-	var hot_red := Color(1.0, 0.24, 0.16, 1.0)
-	_draw_rect_fill(img, 10, 12, 18, 24, brass)
-	_draw_rect_fill(img, 11, 5, 17, 13, hot_red)
-	_draw_rect_fill(img, 12, 3, 16, 6, Color(1.0, 0.68, 0.22, 1.0))
+	var gold := Color(1.0, 0.78, 0.28, 1.0)
+	var card_bg := Color(0.96, 0.90, 0.76, 1.0)
+	var dark := Color(0.18, 0.12, 0.08, 1.0)
+	# Back card + stolen front card tilted with grab highlight
+	_draw_rect_fill(img, 5, 6, 15, 20, gold)
+	_draw_rect_fill(img, 7, 8, 13, 18, dark)
+	_draw_rect_fill(img, 12, 9, 23, 23, card_bg)
+	_draw_rect_fill(img, 14, 11, 21, 14, gold)
+	_draw_rect_fill(img, 15, 16, 20, 20, Color(0.94, 0.34, 0.22, 1.0))
 	return ImageTexture.create_from_image(img)
 
 
-func _make_card_icon_cigarette() -> ImageTexture:
+func _make_card_icon_shuffle() -> ImageTexture:
 	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
-	var filter := Color(0.88, 0.58, 0.26, 1.0)
-	var paper := Color(0.96, 0.94, 0.90, 1.0)
-	var ember := Color(1.0, 0.34, 0.14, 1.0)
-	var smoke := Color(0.78, 0.84, 0.92, 0.85)
-	_draw_rect_fill(img, 4, 16, 10, 21, filter)
-	_draw_rect_fill(img, 10, 16, 22, 21, paper)
-	_draw_rect_fill(img, 22, 16, 25, 21, ember)
-	_draw_rect_fill(img, 21, 10, 24, 15, smoke)
-	_draw_rect_fill(img, 19, 6, 22, 10, smoke)
+	var cyan := Color(0.46, 0.90, 1.0, 1.0)
+	var core := Color(0.96, 0.78, 0.34, 1.0)
+	_draw_circle_outline(img, 14, 14, 9.0, 1.5, cyan)
+	_draw_circle_outline(img, 14, 14, 2.2, 1.4, core)
+	# 6 cylinder chambers
+	for k in range(6):
+		var a: float = float(k) * TAU / 6.0
+		var cx: int = int(round(14.0 + cos(a) * 5.2))
+		var cy: int = int(round(14.0 + sin(a) * 5.2))
+		_draw_rect_fill(img, cx - 1, cy - 1, cx + 2, cy + 2, core if (k % 2 == 0) else cyan)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_card_icon_whisper() -> ImageTexture:
+	var img := Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var mint := Color(0.54, 0.98, 0.82, 1.0)
+	var glow := Color(0.88, 1.0, 0.94, 1.0)
+	# Secret eye + whisper sound arcs
+	_draw_circle_outline(img, 11, 14, 5.5, 1.3, mint)
+	_draw_rect_fill(img, 10, 12, 13, 16, glow)
+	_draw_rect_fill(img, 19, 10, 21, 18, mint)
+	_draw_rect_fill(img, 23, 8, 25, 20, mint)
 	return ImageTexture.create_from_image(img)
 
 
@@ -901,12 +918,12 @@ func _build_ui() -> void:
 	tgt_vbox.add_theme_constant_override("separation", 6)
 	_target_panel.add_child(tgt_vbox)
 
-	var tgt_hdr := Label.new()
-	tgt_hdr.text = "HEDEF SEÇ — MASADAKİ KARAKTERE VEYA İSME DOKUN"
-	tgt_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tgt_hdr.add_theme_font_size_override("font_size", 12)
-	tgt_hdr.add_theme_color_override("font_color", Color(0.56, 1.0, 0.70))
-	tgt_vbox.add_child(tgt_hdr)
+	_target_hdr_label = Label.new()
+	_target_hdr_label.text = "HEDEF SEÇ — MASADAKİ KARAKTERE VEYA İSME DOKUN"
+	_target_hdr_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_target_hdr_label.add_theme_font_size_override("font_size", 12)
+	_target_hdr_label.add_theme_color_override("font_color", Color(0.56, 1.0, 0.70))
+	tgt_vbox.add_child(_target_hdr_label)
 
 	_target_hbox = HBoxContainer.new()
 	_target_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1073,7 +1090,6 @@ func _build_lobby_bottom_dock() -> void:
 	_lobby_preset_classic_btn.text = "BUCKSHOT"
 	_lobby_preset_classic_btn.pressed.connect(func() -> void:
 		_selected_mode = MatchController.RuleMode.BUCKSHOT
-		_selected_hp = 3
 		_escalating_table = false
 		_bar_cards_enabled = true
 		_refresh_lobby_controls()
@@ -1082,10 +1098,9 @@ func _build_lobby_bottom_dock() -> void:
 	preset_row.add_child(_lobby_preset_classic_btn)
 
 	_lobby_preset_escalating_btn = Button.new()
-	_lobby_preset_escalating_btn.text = "KLASİK 1 CAN"
+	_lobby_preset_escalating_btn.text = "KLASİK"
 	_lobby_preset_escalating_btn.pressed.connect(func() -> void:
 		_selected_mode = MatchController.RuleMode.SPIN_EVERY_TURN
-		_selected_hp = 1
 		_selected_bullets = 1
 		_escalating_table = false
 		_bar_cards_enabled = false
@@ -1095,11 +1110,11 @@ func _build_lobby_bottom_dock() -> void:
 	preset_row.add_child(_lobby_preset_escalating_btn)
 
 	_lobby_preset_cards_btn = Button.new()
-	_lobby_preset_cards_btn.text = "KARTLI HIZLI"
+	_lobby_preset_cards_btn.text = "ARTAN GERİLİM"
 	_lobby_preset_cards_btn.pressed.connect(func() -> void:
-		_selected_mode = MatchController.RuleMode.BUCKSHOT
-		_selected_hp = 2
-		_escalating_table = false
+		_selected_mode = MatchController.RuleMode.NO_RESPIN_ESCALATING
+		_selected_bullets = 1
+		_escalating_table = true
 		_bar_cards_enabled = true
 		_refresh_lobby_controls()
 		_emit_lobby_settings()
@@ -1117,19 +1132,6 @@ func _build_lobby_bottom_dock() -> void:
 		_emit_lobby_settings()
 	)
 	row1.add_child(_lobby_mode_btn)
-
-	_lobby_hp_btns.clear()
-	for h in [3, 2, 1]:
-		var hb := Button.new()
-		hb.text = "%d Can" % h
-		var h_val: int = h
-		hb.pressed.connect(func() -> void:
-			_selected_hp = h_val
-			_refresh_lobby_controls()
-			_emit_lobby_settings()
-		)
-		row1.add_child(hb)
-		_lobby_hp_btns.append(hb)
 
 	_lobby_bullet_btns.clear()
 	for b in [1, 2, 3]:
@@ -1733,24 +1735,6 @@ func _build_overlay() -> void:
 	)
 	mode_hbox.add_child(_mode_escalating_btn)
 
-	var hp_hbox := HBoxContainer.new()
-	hp_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	hp_hbox.add_theme_constant_override("separation", 8)
-	_overlay_offline_controls.add_child(hp_hbox)
-
-	var hp_configs: Array[Array] = [[3, "3 Can (Buckshot)"], [2, "2 Can (Hızlı)"], [1, "1 Can (Klasik)"]]
-	_hp_btns.clear()
-	for cfg in hp_configs:
-		var hv: int = int(cfg[0])
-		var hbtn := Button.new()
-		hbtn.text = str(cfg[1])
-		hbtn.pressed.connect(func() -> void:
-			_selected_hp = hv
-			_refresh_overlay_selectors()
-		)
-		hp_hbox.add_child(hbtn)
-		_hp_btns.append(hbtn)
-
 	var bullet_hbox := HBoxContainer.new()
 	bullet_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	bullet_hbox.add_theme_constant_override("separation", 8)
@@ -1850,7 +1834,6 @@ func _start_offline_match_now() -> void:
 	_apply_chrome_for_mode()
 	start_match_requested.emit({
 		"rule_mode": _selected_mode,
-		"max_hp": _selected_hp,
 		"initial_bullets": _selected_bullets,
 		"escalating_table": _escalating_table,
 		"bar_cards_enabled": _bar_cards_enabled,
@@ -1930,11 +1913,6 @@ func _refresh_overlay_selectors() -> void:
 	_style_button(_mode_classic_btn, on_bg if _selected_mode == 1 else off_bg, on_bd if _selected_mode == 1 else off_bd, 12, Vector2(174, 42))
 	_style_button(_mode_escalating_btn, on_bg if _selected_mode == 2 else off_bg, on_bd if _selected_mode == 2 else off_bd, 12, Vector2(130, 42))
 
-	var hp_order: Array[int] = [3, 2, 1]
-	for i in range(_hp_btns.size()):
-		var act_h: bool = (_selected_hp == hp_order[i])
-		_style_button(_hp_btns[i], on_bg if act_h else off_bg, on_bd if act_h else off_bd, 12, Vector2(154, 38))
-
 	for i in range(_bullet_btns.size()):
 		var active: bool = (_selected_bullets == i + 1)
 		_bullet_btns[i].visible = (_selected_mode != MatchController.RuleMode.BUCKSHOT)
@@ -1954,21 +1932,16 @@ func _refresh_lobby_controls() -> void:
 	var off_bg := Color(0.12, 0.10, 0.09, 0.85)
 	var off_bd := Color(0.45, 0.38, 0.32, 0.50)
 
-	var is_buck: bool = (_selected_mode == 0 and _selected_hp == 3 and _bar_cards_enabled)
-	var is_classic: bool = (_selected_mode == 1 and _selected_hp == 1 and not _bar_cards_enabled)
-	var is_fast: bool = (_selected_mode == 0 and _selected_hp == 2 and _bar_cards_enabled)
+	var is_buck: bool = (_selected_mode == 0 and _bar_cards_enabled)
+	var is_classic: bool = (_selected_mode == 1 and not _bar_cards_enabled)
+	var is_esc: bool = (_selected_mode == 2 and _bar_cards_enabled)
 	_style_button(_lobby_preset_classic_btn, on_bg if is_buck else off_bg, on_bd if is_buck else off_bd, 11, Vector2(96, 30))
-	_style_button(_lobby_preset_escalating_btn, on_bg if is_classic else off_bg, on_bd if is_classic else off_bd, 11, Vector2(106, 30))
-	_style_button(_lobby_preset_cards_btn, on_bg if is_fast else off_bg, on_bd if is_fast else off_bd, 11, Vector2(104, 30))
+	_style_button(_lobby_preset_escalating_btn, on_bg if is_classic else off_bg, on_bd if is_classic else off_bd, 11, Vector2(88, 30))
+	_style_button(_lobby_preset_cards_btn, on_bg if is_esc else off_bg, on_bd if is_esc else off_bd, 11, Vector2(118, 30))
 
 	var mode_names: Array[String] = ["Mod: Buckshot", "Mod: Her Tur Çevir", "Mod: Artan Gerilim"]
 	_lobby_mode_btn.text = mode_names[clampi(_selected_mode, 0, 2)]
 	_style_button(_lobby_mode_btn, on_bg, on_bd, 11, Vector2(138, 32))
-
-	var hp_vals: Array[int] = [3, 2, 1]
-	for i in range(_lobby_hp_btns.size()):
-		var act_lh: bool = (_selected_hp == hp_vals[i])
-		_style_button(_lobby_hp_btns[i], on_bg if act_lh else off_bg, on_bd if act_lh else off_bd, 11, Vector2(62, 32))
 
 	for i in range(_lobby_bullet_btns.size()):
 		var active: bool = (_selected_bullets == i + 1)
@@ -1992,7 +1965,6 @@ func _refresh_lobby_controls() -> void:
 func _collect_lobby_settings() -> Dictionary:
 	return {
 		"rule_mode": _selected_mode,
-		"max_hp": _selected_hp,
 		"initial_bullets": _selected_bullets,
 		"escalating_table": _escalating_table,
 		"bar_cards_enabled": _bar_cards_enabled,
@@ -2268,7 +2240,6 @@ func update_online_lobby(room_data: Dictionary, is_host: bool) -> void:
 	var settings_raw: Variant = room_data.get("settings", {})
 	var settings: Dictionary = settings_raw if settings_raw is Dictionary else {}
 	_selected_mode = int(settings.get("rule_mode", _selected_mode))
-	_selected_hp = clampi(int(settings.get("max_hp", _selected_hp)), 1, 3)
 	_selected_bullets = clampi(int(settings.get("initial_bullets", _selected_bullets)), 1, 3)
 	_escalating_table = bool(settings.get("escalating_table", _escalating_table))
 	_bar_cards_enabled = bool(settings.get("bar_cards_enabled", _bar_cards_enabled))
@@ -2300,8 +2271,8 @@ func update_online_lobby(room_data: Dictionary, is_host: bool) -> void:
 		var mode_txt: String = "Buckshot Modu" if _selected_mode == 0 else ("Her Turda Çevir" if _selected_mode == 1 else "Artan Gerilim")
 		var crd_txt: String = "Açık" if _bar_cards_enabled else "Kapalı"
 		var bot_txt: String = "Açık" if _lobby_fill_bots else "Kapalı"
-		_lobby_guest_info_label.text = "%s • %d Can • Kart: %s • Bot: %s\nHazır durumunu seç — Host başlatınca maç başlar." % [
-			mode_txt, _selected_hp, crd_txt, bot_txt
+		_lobby_guest_info_label.text = "%s • Tek Mermi • Kart: %s • Bot: %s\nHazır durumunu seç — Host başlatınca maç başlar." % [
+			mode_txt, crd_txt, bot_txt
 		]
 
 	for child in _lobby_roster_vbox.get_children():
@@ -2450,12 +2421,11 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 
 	_round_alive_label.text = "TUR %d • %d / %d HAYATTA %s" % [round_n, alive_c, total_p, dir_arrow]
 	var odds_raw: String = str(snapshot.get("odds_text", "1 / 6"))
-	var is_heavy: bool = bool(snapshot.get("heavy_round", false))
 	if int(snapshot.get("rule_mode", 0)) == MatchController.RuleMode.BUCKSHOT:
-		_odds_label.text = ("%s • [2x HASAR!]" % odds_raw) if is_heavy else odds_raw
+		_odds_label.text = odds_raw
 	else:
-		_odds_label.text = ("MERMİ: %s • [2x!]" % odds_raw) if is_heavy else ("MERMİ: %s" % odds_raw)
-	_odds_label.add_theme_color_override("font_color", Color(1.0, 0.30, 0.20) if is_heavy else Color(0.96, 0.56, 0.32))
+		_odds_label.text = "MERMİ: %s" % odds_raw
+	_odds_label.add_theme_color_override("font_color", Color(0.96, 0.56, 0.32))
 
 	var player_alive_flag: bool = bool(snapshot.get("player_alive", true))
 	if not player_alive_flag and _ui_mode == UIMode.IN_MATCH:
@@ -2484,7 +2454,6 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		child.queue_free()
 
 	var roster: Array = snapshot.get("roster", [])
-	var max_hp_snap: int = int(snapshot.get("max_hp", 3))
 	var compact: bool = roster.size() > 4
 	_roster_vbox.add_theme_constant_override("separation", 2 if compact else 4)
 	var f_sz: int = 12 if compact else 13
@@ -2499,8 +2468,6 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		var is_cuffed: bool = bool(item.get("handcuffed", false))
 		var is_local_row: bool = bool(item.get("is_local", int(item.get("id", -1)) == local_id))
 		var dry_c: int = int(item["dry_fires"])
-		var hp_c: int = int(item.get("hp", max_hp_snap))
-		var hp_m: int = int(item.get("max_hp", max_hp_snap))
 
 		var name_lbl := Label.new()
 		var base_n: String = str(item["name"])
@@ -2508,19 +2475,12 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 		name_lbl.custom_minimum_size = Vector2(98 if compact else 88, 0)
 		name_lbl.add_theme_font_size_override("font_size", f_sz)
 
-		var hp_lbl := Label.new()
-		if hp_m > 1:
-			var pips: String = ""
-			for hi in range(hp_m):
-				pips += "●" if (is_alive and hi < hp_c) else "○"
-			hp_lbl.text = pips
-			hp_lbl.add_theme_color_override("font_color", Color(1.0, 0.34, 0.24) if hp_c == 1 else Color(0.42, 0.96, 0.56))
-		else:
-			hp_lbl.text = "Boş: %d" % dry_c
-			hp_lbl.add_theme_color_override("font_color", Color(0.68, 0.72, 0.66) if is_alive else Color(0.45, 0.40, 0.40))
-		hp_lbl.custom_minimum_size = Vector2(52, 0)
-		hp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		hp_lbl.add_theme_font_size_override("font_size", f_sz - 1)
+		var dry_lbl := Label.new()
+		dry_lbl.text = "Boş: %d" % dry_c
+		dry_lbl.add_theme_color_override("font_color", Color(0.68, 0.72, 0.66) if is_alive else Color(0.45, 0.40, 0.40))
+		dry_lbl.custom_minimum_size = Vector2(52, 0)
+		dry_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		dry_lbl.add_theme_font_size_override("font_size", f_sz - 1)
 
 		var status_lbl := Label.new()
 		status_lbl.custom_minimum_size = Vector2(64, 0)
@@ -2545,7 +2505,7 @@ func update_match_snapshot(snapshot: Dictionary) -> void:
 			status_lbl.add_theme_color_override("font_color", Color(0.52, 0.48, 0.45))
 
 		row.add_child(name_lbl)
-		row.add_child(hp_lbl)
+		row.add_child(dry_lbl)
 		row.add_child(status_lbl)
 
 
@@ -2589,14 +2549,18 @@ func update_player_cards(cards: Array, can_use: bool) -> void:
 				title = "DEĞİŞTİRİCİ\nDolu↔Boş"
 				bg = Color(0.24, 0.11, 0.34, 0.94)
 				bd = Color(0.84, 0.56, 1.0, 0.92)
-			MatchController.CardType.HEAVY_ROUND:
-				title = "AĞIR MERMİ\n2x Hasar"
-				bg = Color(0.42, 0.09, 0.09, 0.95)
-				bd = Color(1.0, 0.36, 0.26, 0.96)
-			MatchController.CardType.CIGARETTE:
-				title = "SİGARA\n+1 Can"
-				bg = Color(0.10, 0.30, 0.24, 0.94)
-				bd = Color(0.46, 0.96, 0.74, 0.92)
+			MatchController.CardType.THIEF:
+				title = "HIRSIZ\nKart çal"
+				bg = Color(0.38, 0.22, 0.06, 0.94)
+				bd = Color(1.0, 0.78, 0.28, 0.94)
+			MatchController.CardType.SHUFFLE:
+				title = "KARIŞTIR\nSilindiri çevir"
+				bg = Color(0.10, 0.26, 0.34, 0.94)
+				bd = Color(0.42, 0.88, 1.0, 0.92)
+			MatchController.CardType.WHISPER:
+				title = "FISILTI\nİleriyi gör"
+				bg = Color(0.12, 0.26, 0.24, 0.94)
+				bd = Color(0.54, 0.98, 0.82, 0.92)
 
 		var btn := Button.new()
 		btn.text = title
@@ -2626,6 +2590,18 @@ func set_target_selection(active: bool, targets: Array) -> void:
 	_cards_panel.visible = false
 	_target_panel.visible = true
 
+	var is_steal_mode: bool = bool((targets[0] as Dictionary).get("steal_mode", false))
+	if is_steal_mode:
+		_target_panel.add_theme_stylebox_override("panel", _make_style(Color(0.18, 0.12, 0.04, 0.94), Color(1.0, 0.78, 0.30, 0.96), 13, 14, 9, 2, true))
+		if _target_hdr_label:
+			_target_hdr_label.text = "HIRSIZ — KART ÇALACAĞIN RAKİBİ SEÇ"
+			_target_hdr_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.38))
+	else:
+		_target_panel.add_theme_stylebox_override("panel", _make_style(Color(0.05, 0.16, 0.09, 0.92), Color(0.32, 0.96, 0.52, 0.92), 13, 14, 9, 2, true))
+		if _target_hdr_label:
+			_target_hdr_label.text = "HEDEF SEÇ — MASADAKİ KARAKTERE VEYA İSME DOKUN"
+			_target_hdr_label.add_theme_color_override("font_color", Color(0.56, 1.0, 0.70))
+
 	var locked_tid: String = ""
 	for t in targets:
 		var td: Dictionary = t as Dictionary
@@ -2633,7 +2609,11 @@ func set_target_selection(active: bool, targets: Array) -> void:
 		var tname: String = str(td.get("name", "Hedef"))
 		var is_locked: bool = bool(td.get("locked", false))
 		var tb := Button.new()
-		if is_locked:
+		if is_steal_mode:
+			var cc: int = int(td.get("card_count", 1))
+			tb.text = "%s (%d KART)" % [tname.to_upper(), cc]
+			_style_button(tb, Color(0.38, 0.22, 0.06, 0.96), Color(1.0, 0.78, 0.30, 0.96), 13, Vector2(142, 46), true)
+		elif is_locked:
 			locked_tid = tid
 			tb.text = "▸ %s" % tname.to_upper()
 			var sel_bg := Color(0.42, 0.28, 0.08, 0.98)
@@ -2654,14 +2634,15 @@ func set_target_selection(active: bool, targets: Array) -> void:
 	cancel_btn.pressed.connect(func() -> void: target_select_cancelled.emit())
 	_target_hbox.add_child(cancel_btn)
 
-	# Single rightmost crimson confirm button!
-	var fire_btn := Button.new()
-	fire_btn.text = "TETİĞİ ÇEK"
-	_style_button(fire_btn, Color(0.76, 0.10, 0.10, 0.98), Color(1.0, 0.44, 0.34, 0.98), 14, Vector2(148, 46), not locked_tid.is_empty())
-	fire_btn.disabled = locked_tid.is_empty()
-	if not locked_tid.is_empty():
-		fire_btn.pressed.connect(_on_target_fire_pressed.bind(locked_tid))
-	_target_hbox.add_child(fire_btn)
+	if not is_steal_mode:
+		# Single rightmost crimson confirm button!
+		var fire_btn := Button.new()
+		fire_btn.text = "TETİĞİ ÇEK"
+		_style_button(fire_btn, Color(0.76, 0.10, 0.10, 0.98), Color(1.0, 0.44, 0.34, 0.98), 14, Vector2(148, 46), not locked_tid.is_empty())
+		fire_btn.disabled = locked_tid.is_empty()
+		if not locked_tid.is_empty():
+			fire_btn.pressed.connect(_on_target_fire_pressed.bind(locked_tid))
+		_target_hbox.add_child(fire_btn)
 
 
 func _on_target_btn_pressed(tid: String) -> void:
@@ -2677,7 +2658,7 @@ func set_player_controls(can_spin: bool, can_pull: bool, show_spin: bool) -> voi
 		_action_bar.visible = false
 		_target_panel.visible = false
 		return
-	if _target_select_active and can_pull:
+	if _target_select_active and (can_pull or can_spin):
 		_action_bar.visible = false
 		return
 	_action_bar.visible = can_spin or can_pull

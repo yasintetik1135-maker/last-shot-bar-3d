@@ -54,10 +54,6 @@ var _muzzle_flash_root: Node3D
 var _muzzle_flash_mat: StandardMaterial3D
 var _muzzle_smoke: GPUParticles3D
 var _muzzle_sparks: GPUParticles3D
-var _heavy_glow_light: OmniLight3D
-var _heavy_glow_ring: MeshInstance3D
-var _heavy_glow_mat: StandardMaterial3D
-var _heavy_glow_active: bool = false
 var _fps_hand_root: Node3D
 var _bullet_nodes: Array[Node3D] = []
 
@@ -342,40 +338,40 @@ func _build_muzzle_fx() -> void:
 	front_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle_flash_root.add_child(front_mi)
 
-	# Prominent rising gray gunpowder smoke plume
+	# Lightweight rising gray gunpowder smoke puff (low overdraw for locked 60 FPS on mobile)
 	_muzzle_smoke = GPUParticles3D.new()
 	_muzzle_smoke.name = "MuzzleSmoke"
-	_muzzle_smoke.amount = 28
-	_muzzle_smoke.lifetime = 2.0
+	_muzzle_smoke.amount = 10
+	_muzzle_smoke.lifetime = 1.15
 	_muzzle_smoke.one_shot = true
-	_muzzle_smoke.explosiveness = 0.80
+	_muzzle_smoke.explosiveness = 0.85
 	_muzzle_smoke.emitting = false
 	_muzzle_smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var proc := ParticleProcessMaterial.new()
-	proc.direction = Vector3(0.0, 0.35, -1.0)
-	proc.spread = 38.0
-	proc.gravity = Vector3(0.0, 0.32, 0.0)
-	proc.initial_velocity_min = 0.24
-	proc.initial_velocity_max = 0.75
-	proc.damping_min = 0.8
-	proc.damping_max = 1.4
-	proc.scale_min = 0.8
-	proc.scale_max = 2.6
-	proc.color = Color(0.76, 0.74, 0.70, 0.68)
+	proc.direction = Vector3(0.0, 0.38, -1.0)
+	proc.spread = 32.0
+	proc.gravity = Vector3(0.0, 0.28, 0.0)
+	proc.initial_velocity_min = 0.22
+	proc.initial_velocity_max = 0.58
+	proc.damping_min = 0.9
+	proc.damping_max = 1.5
+	proc.scale_min = 0.55
+	proc.scale_max = 1.35
+	proc.color = Color(0.76, 0.74, 0.70, 0.58)
 	_muzzle_smoke.process_material = proc
 
 	var grad_tex := GradientTexture2D.new()
-	grad_tex.width = 32
-	grad_tex.height = 32
+	grad_tex.width = 16
+	grad_tex.height = 16
 	grad_tex.fill = GradientTexture2D.FILL_RADIAL
 	grad_tex.fill_from = Vector2(0.5, 0.5)
 	grad_tex.fill_to = Vector2(0.5, 0.0)
 	var grad := Gradient.new()
-	grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	grad.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
 	grad.colors = PackedColorArray([
-		Color(0.86, 0.84, 0.80, 0.72),
-		Color(0.68, 0.66, 0.62, 0.36),
+		Color(0.86, 0.84, 0.80, 0.65),
+		Color(0.68, 0.66, 0.62, 0.28),
 		Color(0.52, 0.50, 0.48, 0.0),
 	])
 	grad_tex.gradient = grad
@@ -388,16 +384,16 @@ func _build_muzzle_fx() -> void:
 	smoke_mat.vertex_color_use_as_albedo = true
 
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.13, 0.13)
+	quad.size = Vector2(0.075, 0.075)
 	quad.material = smoke_mat
 	_muzzle_smoke.draw_pass_1 = quad
 	_muzzle_point.add_child(_muzzle_smoke)
 
-	# Crisp warm orange-gold muzzle spark burst
+	# Crisp lightweight warm orange-gold muzzle spark burst
 	_muzzle_sparks = GPUParticles3D.new()
 	_muzzle_sparks.name = "MuzzleSparks"
-	_muzzle_sparks.amount = 24
-	_muzzle_sparks.lifetime = 0.24
+	_muzzle_sparks.amount = 12
+	_muzzle_sparks.lifetime = 0.18
 	_muzzle_sparks.one_shot = true
 	_muzzle_sparks.explosiveness = 0.96
 	_muzzle_sparks.emitting = false
@@ -405,62 +401,30 @@ func _build_muzzle_fx() -> void:
 
 	var spark_proc := ParticleProcessMaterial.new()
 	spark_proc.direction = Vector3(0.0, 0.05, -1.0)
-	spark_proc.spread = 36.0
+	spark_proc.spread = 34.0
 	spark_proc.gravity = Vector3(0.0, -3.8, 0.0)
-	spark_proc.initial_velocity_min = 1.9
-	spark_proc.initial_velocity_max = 4.6
-	spark_proc.scale_min = 0.55
-	spark_proc.scale_max = 1.25
+	spark_proc.initial_velocity_min = 1.8
+	spark_proc.initial_velocity_max = 4.2
+	spark_proc.scale_min = 0.50
+	spark_proc.scale_max = 1.05
 	spark_proc.color = Color(1.0, 0.72, 0.24, 1.0)
 	_muzzle_sparks.process_material = spark_proc
 
 	var spark_mat := StandardMaterial3D.new()
-	spark_mat.albedo_color = Color(1.0, 0.80, 0.34, 0.96)
+	spark_mat.albedo_color = Color(1.0, 0.80, 0.34, 0.94)
 	spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	spark_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	spark_mat.emission_enabled = true
 	spark_mat.emission = Color(1.0, 0.58, 0.14)
-	spark_mat.emission_energy_multiplier = 3.2
+	spark_mat.emission_energy_multiplier = 3.0
 	spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 
 	var spark_quad := QuadMesh.new()
-	spark_quad.size = Vector2(0.011, 0.011)
+	spark_quad.size = Vector2(0.009, 0.009)
 	spark_quad.material = spark_mat
 	_muzzle_sparks.draw_pass_1 = spark_quad
 	_muzzle_point.add_child(_muzzle_sparks)
-
-	# Heavy Round (AĞIR MERMİ 2x) red-hot muzzle ring & light
-	_heavy_glow_mat = StandardMaterial3D.new()
-	_heavy_glow_mat.albedo_color = Color(1.0, 0.28, 0.12, 0.92)
-	_heavy_glow_mat.emission_enabled = true
-	_heavy_glow_mat.emission = Color(1.0, 0.22, 0.06)
-	_heavy_glow_mat.emission_energy_multiplier = 3.6
-	_heavy_glow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_heavy_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-
-	_heavy_glow_ring = MeshInstance3D.new()
-	_heavy_glow_ring.name = "HeavyRoundMuzzleRing"
-	var h_torus := TorusMesh.new()
-	h_torus.inner_radius = 0.0085
-	h_torus.outer_radius = 0.0155
-	h_torus.rings = 16
-	h_torus.ring_segments = 8
-	_heavy_glow_ring.mesh = h_torus
-	_heavy_glow_ring.material_override = _heavy_glow_mat
-	_heavy_glow_ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	_heavy_glow_ring.position = Vector3(0.0, 0.0, 0.006)
-	_heavy_glow_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_heavy_glow_ring.visible = false
-	_muzzle_point.add_child(_heavy_glow_ring)
-
-	_heavy_glow_light = OmniLight3D.new()
-	_heavy_glow_light.name = "HeavyRoundMuzzleLight"
-	_heavy_glow_light.light_color = Color(1.0, 0.26, 0.08)
-	_heavy_glow_light.light_energy = 0.0
-	_heavy_glow_light.omni_range = 0.55
-	_heavy_glow_light.shadow_enabled = false
-	_muzzle_point.add_child(_heavy_glow_light)
 
 
 func _make_fps_pbr_mat(diff: Texture2D, nor: Texture2D, rough: Texture2D, tint: Color, roughness: float, normal_scale: float, metallic: float, uv_scale: Vector3) -> StandardMaterial3D:
@@ -541,14 +505,6 @@ func _build_fps_hand() -> void:
 func set_fps_hand_visible(show_hand: bool) -> void:
 	if _fps_hand_root:
 		_fps_hand_root.visible = show_hand
-
-
-func set_heavy_round_glow(active: bool) -> void:
-	_heavy_glow_active = active
-	if _heavy_glow_ring:
-		_heavy_glow_ring.visible = active
-	if _heavy_glow_light:
-		_heavy_glow_light.light_energy = 1.65 if active else 0.0
 
 
 func _refresh_loaded_visuals() -> void:
@@ -808,10 +764,27 @@ var _optimistic_spinning: bool = false
 func _process(delta: float) -> void:
 	if _optimistic_spinning and _cylinder_pivot:
 		_cylinder_pivot.rotation.z -= delta * 18.0
-	if _heavy_glow_active and _heavy_glow_light and _heavy_glow_mat:
-		var pulse: float = 0.85 + 0.35 * sin(Time.get_ticks_msec() * 0.012)
-		_heavy_glow_light.light_energy = 1.65 * pulse
-		_heavy_glow_mat.emission_energy_multiplier = 3.2 * pulse
+
+
+func is_chamber_loaded_at_offset(offset: int) -> bool:
+	var idx: int = posmod(current_chamber + offset, CHAMBER_COUNT)
+	return loaded_chambers.has(idx)
+
+
+func shuffle_remaining_chambers(remaining_count: int) -> int:
+	# Re-randomize the positions of all live bullets across the remaining chamber window & pick a fresh start chamber
+	var rem: int = clampi(remaining_count, 1, CHAMBER_COUNT)
+	var live_n: int = clampi(loaded_chambers.size(), 0, rem)
+	var new_start: int = randi() % CHAMBER_COUNT
+	var slots: Array[int] = []
+	for k in range(rem):
+		slots.append(posmod(new_start + k, CHAMBER_COUNT))
+	slots.shuffle()
+	loaded_chambers.clear()
+	for i in range(live_n):
+		loaded_chambers.append(slots[i])
+	_refresh_loaded_visuals()
+	return new_start
 
 
 func invert_current_chamber() -> bool:

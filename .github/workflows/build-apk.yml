@@ -8,8 +8,8 @@ on:
 env:
   GODOT_VERSION: "4.8-stable"
   GODOT_TEMPLATE_DIR_VERSION: "4.8.stable"
-  ARTIFACT_NAME: "last-shot-bar-v0.6.0-arm64-apk"
-  APK_OUTPUT: "build/last-shot-bar-v0.6.0-arm64.apk"
+  ARTIFACT_NAME: "last-shot-bar-v0.6.1-arm64-apk"
+  APK_OUTPUT: "build/last-shot-bar-v0.6.1-arm64.apk"
 
 jobs:
   build-android-apk:

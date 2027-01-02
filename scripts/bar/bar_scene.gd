@@ -59,8 +59,9 @@ var _table_gun_rest: Node3D
 var _player_gun_hold: Node3D
 var _player_gun_aim: Node3D
 var _player_speech_label: Label3D
-var _local_hp_rack_root: Node3D
-var _local_hp_chip_mats: Array[StandardMaterial3D] = []
+var _back_bar_lights: Array[OmniLight3D] = []
+var _duel_mode_active: bool = false
+var _duel_tween: Tween
 var _tension_light_tween: Tween
 var _player_emote_tween: Tween
 var _time: float = 0.0
@@ -353,6 +354,7 @@ func _build_back_bar_and_shelves() -> void:
 		_add_box(bar_root, "ShelfDivider_%d" % int(round(dx * 10.0)), Vector3(0.09, 1.54, 0.36), Vector3(dx, 1.86, -4.22), Vector3.ZERO, _mat_dark_wood, false)
 
 	# Soft non-shadow warm accent lights to catch glossy bottle glass & brick wall relief
+	_back_bar_lights.clear()
 	var shelf_glow := OmniLight3D.new()
 	shelf_glow.name = "BackBarShelfGlow"
 	shelf_glow.light_color = Color(1.0, 0.76, 0.42)
@@ -362,6 +364,7 @@ func _build_back_bar_and_shelves() -> void:
 	shelf_glow.shadow_enabled = false
 	shelf_glow.position = Vector3(0.0, 1.72, -3.72)
 	bar_root.add_child(shelf_glow)
+	_back_bar_lights.append(shelf_glow)
 
 	for side_cfg in [["L", -2.05], ["R", 2.05]]:
 		var accent := OmniLight3D.new()
@@ -373,6 +376,7 @@ func _build_back_bar_and_shelves() -> void:
 		accent.shadow_enabled = false
 		accent.position = Vector3(float(side_cfg[1]), 2.05, -3.55)
 		bar_root.add_child(accent)
+		_back_bar_lights.append(accent)
 
 	var shelf_heights: Array[float] = [1.32, 1.78, 2.22]
 	var bottle_scenes: Array[PackedScene] = [
@@ -528,31 +532,6 @@ func _build_center_table_and_props() -> void:
 	_player_gun_aim.rotation_degrees = Vector3(16.0, 48.0, -14.0)
 	table_root.add_child(_player_gun_aim)
 
-	# Local player's 3D HP LED Chip Rack resting on near mahogany rim in front of Seat 0
-	_local_hp_rack_root = Node3D.new()
-	_local_hp_rack_root.name = "LocalPlayerHpChipRack"
-	_local_hp_rack_root.position = Vector3(0.0, TABLE_TOP_Y + 0.012, 0.62)
-	table_root.add_child(_local_hp_rack_root)
-
-	var l_rack_mat := StandardMaterial3D.new()
-	l_rack_mat.albedo_color = Color(0.08, 0.07, 0.065)
-	l_rack_mat.roughness = 0.55
-	l_rack_mat.metallic = 0.35
-	_add_box(_local_hp_rack_root, "LocalHpRackBase", Vector3(0.165, 0.014, 0.044), Vector3.ZERO, Vector3.ZERO, l_rack_mat, false)
-
-	_local_hp_chip_mats.clear()
-	for ci in range(3):
-		var cmat := StandardMaterial3D.new()
-		cmat.albedo_color = Color(0.18, 0.96, 0.42)
-		cmat.emission_enabled = true
-		cmat.emission = Color(0.14, 0.92, 0.36)
-		cmat.emission_energy_multiplier = 2.4
-		cmat.roughness = 0.25
-		var cx: float = float(ci - 1) * 0.046
-		var cmi := _add_cyl(_local_hp_rack_root, "LocalHpChip_%d" % ci, 0.016, 0.017, 0.012, 16, Vector3(cx, 0.012, 0.0), Vector3.ZERO, cmat, false)
-		cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_local_hp_chip_mats.append(cmat)
-
 	# Star of the game: 3D 6-chamber Revolver
 	revolver = REVOLVER_SCENE.instantiate() as Revolver3D
 	revolver.name = "CenterRevolver"
@@ -619,9 +598,9 @@ func _build_ashtray(parent: Node3D, pos: Vector3) -> void:
 	var smoke := GPUParticles3D.new()
 	smoke.name = "AshtraySmoke"
 	smoke.position = Vector3(-0.0019, 0.025, -0.0503)
-	smoke.amount = 16
-	smoke.lifetime = 3.2
-	smoke.preprocess = 1.6
+	smoke.amount = 10
+	smoke.lifetime = 2.8
+	smoke.preprocess = 1.4
 	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var proc := ParticleProcessMaterial.new()
@@ -633,13 +612,13 @@ func _build_ashtray(parent: Node3D, pos: Vector3) -> void:
 	proc.damping_min = 0.08
 	proc.damping_max = 0.16
 	proc.scale_min = 0.55
-	proc.scale_max = 1.85
-	proc.color = Color(0.76, 0.74, 0.70, 0.30)
+	proc.scale_max = 1.55
+	proc.color = Color(0.76, 0.74, 0.70, 0.28)
 	smoke.process_material = proc
 
 	var grad_tex := GradientTexture2D.new()
-	grad_tex.width = 32
-	grad_tex.height = 32
+	grad_tex.width = 16
+	grad_tex.height = 16
 	grad_tex.fill = GradientTexture2D.FILL_RADIAL
 	grad_tex.fill_from = Vector2(0.5, 0.5)
 	grad_tex.fill_to = Vector2(0.5, 0.0)
@@ -1082,11 +1061,35 @@ func set_tension_light(active: bool) -> void:
 		_tension_light_tween.kill()
 	_tension_light_tween = create_tween()
 	_tension_light_tween.set_parallel(true)
+	var base_angle: float = 36.0 if _duel_mode_active else 48.0
+	var base_energy: float = 8.0 if _duel_mode_active else 7.0
+	var base_ambient: float = 0.24 if _duel_mode_active else 0.44
 	if _spot_light:
-		_tension_light_tween.tween_property(_spot_light, "spot_angle", 32.0 if active else 48.0, 0.45)
-		_tension_light_tween.tween_property(_spot_light, "light_energy", 5.2 if active else 7.0, 0.45)
+		_tension_light_tween.tween_property(_spot_light, "spot_angle", 29.0 if active else base_angle, 0.45)
+		_tension_light_tween.tween_property(_spot_light, "light_energy", 5.6 if active else base_energy, 0.45)
 	if _world_env and _world_env.environment:
-		_tension_light_tween.tween_property(_world_env.environment, "ambient_light_energy", 0.16 if active else 0.44, 0.45)
+		_tension_light_tween.tween_property(_world_env.environment, "ambient_light_energy", 0.14 if active else base_ambient, 0.45)
+
+
+func set_duel_atmosphere(active: bool) -> void:
+	if _duel_mode_active == active:
+		return
+	_duel_mode_active = active
+	if _duel_tween and _duel_tween.is_valid():
+		_duel_tween.kill()
+	_duel_tween = create_tween()
+	_duel_tween.set_parallel(true)
+	if _spot_light:
+		_duel_tween.tween_property(_spot_light, "spot_angle", 36.0 if active else 48.0, 0.85)
+		_duel_tween.tween_property(_spot_light, "light_energy", 8.0 if active else 7.0, 0.85)
+		_duel_tween.tween_property(_spot_light, "light_color", Color(1.0, 0.56, 0.36) if active else Color(1.0, 0.80, 0.52), 0.85)
+	if _world_env and _world_env.environment:
+		_duel_tween.tween_property(_world_env.environment, "ambient_light_energy", 0.24 if active else 0.44, 0.85)
+	for i in range(_back_bar_lights.size()):
+		var l: OmniLight3D = _back_bar_lights[i]
+		if l and is_instance_valid(l):
+			var normal_e: float = 1.25 if i == 0 else 1.15
+			_duel_tween.tween_property(l, "light_energy", 0.38 if active else normal_e, 0.85)
 
 
 func show_player_emote(text: String, duration: float = 2.0) -> void:
@@ -1139,27 +1142,11 @@ func get_player_aim_at_target_transform(target_world_pos: Vector3) -> Transform3
 	return xf
 
 
-func set_local_hp_display(cur_hp: int, max_hp: int, visible_rack: bool = true) -> void:
-	if not _local_hp_rack_root:
-		return
-	_local_hp_rack_root.visible = visible_rack
-	var m: int = clampi(max_hp, 1, 3)
-	var c: int = clampi(cur_hp, 0, m)
-	for i in range(_local_hp_chip_mats.size()):
-		var chip_node := _local_hp_rack_root.get_node_or_null("LocalHpChip_%d" % i) as MeshInstance3D
-		if chip_node:
-			chip_node.visible = (i < m)
-		var mat: StandardMaterial3D = _local_hp_chip_mats[i]
-		if i < c:
-			var is_low: bool = (c == 1)
-			var col := Color(1.0, 0.28, 0.20) if is_low else Color(0.20, 0.96, 0.46)
-			mat.albedo_color = col
-			mat.emission_enabled = true
-			mat.emission = col
-			mat.emission_energy_multiplier = 2.6 if is_low else 2.2
-		else:
-			mat.albedo_color = Color(0.14, 0.12, 0.12)
-			mat.emission_enabled = false
+func is_revolver_in_socket(character: NoirCharacter) -> bool:
+	if not revolver or not is_instance_valid(revolver) or not character or not is_instance_valid(character):
+		return false
+	var sock: Node3D = character.get_weapon_socket()
+	return sock != null and revolver.get_parent() == sock
 
 
 func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.22) -> void:
@@ -1170,6 +1157,7 @@ func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.22)
 		return
 	if _revolver_socket_tween and _revolver_socket_tween.is_valid():
 		_revolver_socket_tween.kill()
+	revolver.visible = true
 	revolver.set_fps_hand_visible(false)
 	var target_local := Transform3D(Basis().scaled(Vector3.ONE * revolver.heroic_scale), Revolver3D.SOCKET_LOCAL_POS)
 	var already_attached: bool = (revolver.get_parent() == sock)
@@ -1187,7 +1175,7 @@ func attach_revolver_to_socket(character: NoirCharacter, duration: float = 0.22)
 	var s_vec: Vector3 = Vector3.ONE * revolver.heroic_scale
 	_revolver_socket_tween = create_tween()
 	_revolver_socket_tween.tween_method(func(weight: float) -> void:
-		if is_instance_valid(revolver):
+		if is_instance_valid(revolver) and revolver.get_parent() == sock:
 			var p: Vector3 = start_pos.lerp(end_pos, weight)
 			var q: Quaternion = start_rot.slerp(end_rot, weight)
 			revolver.transform = Transform3D(Basis(q).scaled(s_vec), p)
